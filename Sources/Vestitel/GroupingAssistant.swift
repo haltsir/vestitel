@@ -10,13 +10,15 @@ import Foundation
 /// no key, no network or a refused request the grouping is exactly what it
 /// is today.
 ///
-/// A second request per run reviews the groups the heuristics formed
+/// A second request per run reviews the groups as they stand
 /// (`runReviewPass`): members that do not belong become exclusions the
 /// heuristics honour, and groups that are one story get linked. A group
 /// is reviewed once per composition (`aiReviewed`, with subsets of a
-/// reviewed group counting as reviewed, so a clear never costs a call);
-/// groups Claude itself formed (every member carries its headline) are
-/// never second-guessed.
+/// reviewed group counting as reviewed, so a clear never costs a call).
+/// That includes the groups the first pass formed or joined: they used
+/// to be exempt, and a Haiku join nobody checked (a wild turkey on a
+/// motorway filed under the vice-president's turkey dinner) stuck until
+/// its articles purged. What the review itself merged counts as reviewed.
 ///
 /// Verdicts are remembered per article id (`AppStore.groupingHints`,
 /// `aiAssessed`) and pruned with the articles, so every arrival is asked
@@ -53,6 +55,13 @@ enum GroupingAssistant {
     /// batch) are not shown: a same-story pair is days apart at most, and
     /// the whole inbox would be tokens for nothing.
     static let window: TimeInterval = 3 * 24 * 60 * 60
+    /// Groups judged per review request. Forty in one request came back
+    /// "nothing to change" in sixteen tokens, with console games of three
+    /// platforms under "Nintendo Switch" among them; the same groups ten
+    /// at a time got a dozen splits.
+    static let reviewBatch = 10
+    /// Review requests per run; the rest waits for the next refresh.
+    static let reviewRounds = 4
     /// Member titles shown per existing story.
     static let titlesPerStory = 4
     static let summaryLength = 220
@@ -112,7 +121,9 @@ enum GroupingAssistant {
     the same thing happened to the same people or organisations at the same time. The same topic, \
     rubric, sport, competition, politician or ongoing conflict is not enough: different matches of \
     one tournament, different days of one war, two unrelated price reports, or two statements by \
-    the same minister on different matters are separate stories. A follow-up to an event (a \
+    the same minister on different matters are separate stories. So are two articles that only \
+    share a subject or an occasion: a politician serving a holiday turkey and a wild turkey on a \
+    motorway, two recipes for the same pan, two accidents of the same kind. A follow-up to an event (a \
     reaction, a verdict, the next step) is the same story when the headlines clearly refer to that \
     one event. When unsure, keep articles apart.
     """
@@ -159,10 +170,13 @@ enum GroupingAssistant {
 
     For every group to review that mixes different stories, add a splits entry listing its \
     stories: each story is the members that report one and the same concrete event, and a \
-    member that shares its event with nobody else in the group is left out (it stands alone). \
+    member that shares its event with nobody else in the group is a story of one. Members you \
+    do not list stay together as one story, so the group's main story need not be spelled out. \
     Follow-ups of one event (reactions, condolences, the toll rising, officials responding, the \
-    next step) belong to that event's story; separate stories means separate events. A group \
-    that is one story needs no entry. Then, among all listed groups, add a merges entry \
+    next step) belong to that event's story; separate stories means separate events. An affair \
+    that unfolds over days is one story, not one per episode: an official removed from office, \
+    the court rulings on it, the protests and the parties' reactions all belong together. Split \
+    only what is about something else altogether. A group that is one story needs no entry. Then, among all listed groups, add a merges entry \
     for each set of groups that report one and the same story, with a headline for the merged \
     story. \(headlineRule) When unsure, leave a group as it is and do not merge.
 
@@ -347,14 +361,18 @@ enum GroupingAssistant {
         var mismatched = 0
     }
 
-    /// A split is a partition: members in different stories (an unlisted
-    /// member is a story of its own) become exclusions, each story of two
+    /// A split is a partition: members in different stories (the unlisted
+    /// members are one more story, together) become exclusions, each story of two
     /// or more counts as reviewed, and the label stays with the largest
     /// story only (the Spain train crash wore "Верижната катастрофа на
     /// Тракия" after leaving that group). Merges link the groups' first
     /// members and label all of them. Group numbers run over subjects
     /// then context, as in the prompt; a split may only name a subject.
-    static func parseReview(_ data: Data, subjects: [Story], context: [Story]) throws -> ReviewVerdict {
+    /// `apart` is the exclusions already stored: a merge of groups an
+    /// earlier split separated is ignored (the model split the Spanish
+    /// election in one run and merged the halves in the next; the grouper
+    /// would not apply the link, and the halves would share its label).
+    static func parseReview(_ data: Data, subjects: [Story], context: [Story], apart: Set<String> = []) throws -> ReviewVerdict {
         let answer = try answerObject(data)
         let all = subjects + context
         var verdict = ReviewVerdict()
@@ -371,7 +389,7 @@ enum GroupingAssistant {
             defer {
                 if verdict.mismatched > mismatchedBefore { verdict.reviewed.removeAll { $0 == story.ids } }
             }
-            // story number per member; unlisted members get one each
+            // story number per member
             var part = Array(repeating: -1, count: story.ids.count)
             var listed: [[Int]] = []
             for list in item["stories"] as? [[[String: Any]]] ?? [] {
@@ -387,10 +405,18 @@ enum GroupingAssistant {
             }
             // nothing matched: no story to keep, nothing to keep apart
             guard !listed.isEmpty else { continue }
-            var parts = listed.count
-            for m in part.indices where part[m] == -1 { part[m] = parts; parts += 1 }
+            // Members nobody listed stay together, one more story. They
+            // used to stand alone each, and an answer that named only the
+            // two bomb-threat articles in a fifty-article story about a
+            // mayor's removal would have left the other forty-eight as
+            // singletons, every pair of them excluded.
+            let rest = part.indices.filter { part[$0] == -1 }
+            if !rest.isEmpty {
+                for m in rest { part[m] = listed.count }
+                listed.append(rest)
+            }
             // one story holding everyone is the group as it stands
-            guard parts > 1 else { continue }
+            guard listed.count > 1 else { continue }
             for members in listed where members.count > 1 { verdict.reviewed.append(members.map { story.ids[$0] }) }
             // the label stays with the largest story; everyone else leaves it behind
             let keeper = listed.indices.max { listed[$0].count < listed[$1].count } ?? 0
@@ -412,6 +438,12 @@ enum GroupingAssistant {
                 groups.append(g)
             }
             guard groups.count >= 2 else { continue }
+            let separated = !apart.isEmpty && groups.contains { x in
+                groups.contains { y in
+                    x < y && all[x].ids.contains { a in all[y].ids.contains { apart.contains(GroupingHints.key(a, $0)) } }
+                }
+            }
+            guard !separated else { continue }
             merged.formUnion(groups)
             for (x, y) in zip(groups, groups.dropFirst()) {
                 guard let a = all[x].ids.first, let b = all[y].ids.first else { continue }
@@ -420,6 +452,8 @@ enum GroupingAssistant {
             if let headline = cleanHeadline(item["headline"]) {
                 for g in groups { for id in all[g].ids { verdict.hints.headlines[id] = headline } }
             }
+            // its own verdict: not a subject of the next run
+            verdict.reviewed.append(groups.flatMap { all[$0].ids })
             verdict.merges += 1
         }
         return verdict
@@ -586,6 +620,34 @@ enum AssistLog {
         return data
     }
 
+    /// Which request joined two articles, newest first: the pass and model
+    /// of the logged answer that names both titles in one verdict. Nil
+    /// when the log no longer holds it (it keeps a few days).
+    static func origin(of a: String, _ b: String, in url: URL) -> (model: String, at: Date)? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let formatter = ISO8601DateFormatter()
+        func names(_ entry: [String: Any], _ title: String) -> Bool {
+            entry.contains { $0.key.hasSuffix("Title") && GroupingAssistant.echoMatches($0.value, title) }
+        }
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n").reversed() {
+            guard let entry = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let prompt = entry["prompt"] as? String, prompt.contains(a), prompt.contains(b),
+                  let response = entry["response"] as? String,
+                  let body = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
+                  let text = (body["content"] as? [[String: Any]])?.first(where: { $0["type"] as? String == "text" })?["text"] as? String,
+                  let answer = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { continue }
+            // an assignment names both in one entry; a new group or a merge in one list
+            let single = (answer["assignments"] as? [[String: Any]] ?? []).contains { names($0, a) && names($0, b) }
+            let lists = ((answer["newGroups"] as? [[String: Any]] ?? []).map { $0["articles"] }
+                + (answer["merges"] as? [[String: Any]] ?? []).map { $0["groups"] }).compactMap { $0 as? [[String: Any]] }
+            guard single || lists.contains(where: { list in list.contains { names($0, a) } && list.contains { names($0, b) } }),
+                  let model = entry["model"] as? String,
+                  let at = formatter.date(from: entry["at"] as? String ?? "") else { continue }
+            return (model, at)
+        }
+        return nil
+    }
+
     static func append(_ line: Data, to url: URL) {
         if let handle = try? FileHandle(forWritingTo: url) {
             defer { try? handle.close() }
@@ -714,7 +776,7 @@ extension AppStore {
             let batch = Array(waiting.prefix(GroupingAssistant.batchSize))
             let batchIDs = Set(batch.map(\.id))
             let cutoff = (batch.map(\.published).min() ?? Date()) - GroupingAssistant.window
-            let stories = existingStories(excluding: batchIDs, since: cutoff, in: all, groups: await settledGroupedInbox())
+            let stories = existingStories(excluding: batchIDs, since: cutoff, in: all, groups: await topicGroups())
             let arrivals = batch.map {
                 GroupingAssistant.Arrival(id: $0.id, title: $0.title, source: $0.sourceTitle, summary: $0.summary)
             }
@@ -748,6 +810,7 @@ extension AppStore {
                 let again = verdict.dropped.subtracting(aiRetried)
                 aiRetried.formUnion(again)
                 aiAssessed.formUnion(verdict.assessed.subtracting(again))
+                reportDraft.joins.formUnion(verdict.hints.links)
                 stage(verdict.hints)
                 checked += arrivals.count
                 joined += verdict.joined
@@ -778,6 +841,9 @@ extension AppStore {
         let review: ReviewOutcome = failure == nil && !Task.isCancelled ? await runReviewPass() : ReviewOutcome()
         mismatched += review.mismatched
         AssistLog.trim(Self.assistLogURL)
+        let draft = reportDraft
+        reportDraft = ReportDraft()
+        await writeGroupingReport(draft)
         if checked > 0 || review.reviewed > 0 || failure != nil || review.failure != nil { save() }
 
         var parts: [String] = []
@@ -801,33 +867,48 @@ extension AppStore {
         }
     }
 
-    /// Sends the multi-member groups the heuristics formed and nobody has
-    /// judged yet, with the other recent groups as merge candidates. One
-    /// request; whatever is left over waits for the next run.
+    /// Sends the multi-member groups nobody has judged yet as they stand,
+    /// whoever formed them, newest first, with the other recent groups as
+    /// merge candidates: `reviewBatch` groups to a request, `reviewRounds`
+    /// requests a run, whatever is left over waits for the next run. Subjects have no age limit (a wrong join from last week
+    /// is still on screen); merge candidates keep the window.
     struct ReviewOutcome {
         var reviewed = 0, splits = 0, merges = 0, mismatched = 0
         var failure: String?
     }
 
     private func runReviewPass() async -> ReviewOutcome {
-        guard let key = aiKey, aiAssistActive, !settings.groupBySource else { return ReviewOutcome() }
+        guard let key = aiKey, aiAssistActive else { return ReviewOutcome() }
         let cutoff = Date() - GroupingAssistant.window
         var subjects: [GroupingAssistant.Story] = []
         var context: [GroupingAssistant.Story] = []
-        for group in await settledGroupedInbox() where group.articles.count > 1 && group.newest >= cutoff {
+        for group in await topicGroups() where group.articles.count > 1 {
             let ids = group.articles.map(\.id)
             let story = GroupingAssistant.Story(ids: ids, headline: group.headline,
                                                 members: group.articles.map { ($0.title, $0.sourceTitle) })
-            if isClaudeFormed(ids) || isReviewed(ids) {
-                context.append(story)
-            } else {
+            if !isReviewed(ids) {
                 subjects.append(story)
+            } else if group.newest >= cutoff {
+                context.append(story)
             }
         }
-        guard !subjects.isEmpty else { return ReviewOutcome() }
-        subjects = Array(subjects.prefix(40))
         context = Array(context.prefix(60))
+        var total = ReviewOutcome()
+        var rest = subjects[...]
+        for _ in 0..<GroupingAssistant.reviewRounds where !rest.isEmpty && !Task.isCancelled {
+            let batch = Array(rest.prefix(GroupingAssistant.reviewBatch))
+            rest = rest.dropFirst(batch.count)
+            let outcome = await review(batch, context: context, key: key)
+            total.reviewed += outcome.reviewed
+            total.splits += outcome.splits
+            total.merges += outcome.merges
+            total.mismatched += outcome.mismatched
+            if let failure = outcome.failure { total.failure = failure; break }
+        }
+        return total
+    }
 
+    private func review(_ subjects: [GroupingAssistant.Story], context: [GroupingAssistant.Story], key: String) async -> ReviewOutcome {
         var answered: (status: Int, data: Data)?
         var outcome: [String: Any] = [:]
         defer {
@@ -848,8 +929,17 @@ extension AppStore {
                 if permanent { markReviewed(subjects.map(\.ids)) }
                 return ReviewOutcome(failure: message)
             }
-            let verdict = try GroupingAssistant.parseReview(data, subjects: subjects, context: context)
+            let verdict = try GroupingAssistant.parseReview(data, subjects: subjects, context: context,
+                                                            apart: groupingHints.exclusions.union(pendingHints?.exclusions ?? []))
             markReviewed(verdict.reviewed)
+            // for the report: what was judged, and which of the pairs now
+            // pulled apart the assist itself had joined
+            let joinedBefore = groupingHints.links.union(pendingHints?.links ?? [])
+            reportDraft.subjects += subjects.map(\.ids)
+            reportDraft.mixed += verdict.splits
+            reportDraft.split.formUnion(verdict.hints.exclusions)
+            reportDraft.assistWrong.formUnion(verdict.hints.exclusions.intersection(joinedBefore))
+            reportDraft.joins.formUnion(verdict.hints.links)
             stage(verdict.hints)
             outcome = ["splits": verdict.splits, "merges": verdict.merges, "mismatched": verdict.mismatched,
                        "links": verdict.hints.links.count, "exclusions": verdict.hints.exclusions.count,
@@ -871,11 +961,20 @@ extension AppStore {
         }
     }
 
-    /// Every member carries the same assist headline: Claude put this
-    /// story together (or joined it), so it is not second-guessed.
-    private func isClaudeFormed(_ ids: [String]) -> Bool {
-        guard let headline = groupingHints.headline(for: ids) else { return false }
-        return ids.allSatisfy { groupingHints.headlines[$0] == headline }
+    /// The topic groups the assist reasons about (hints included). With
+    /// "group by source" on, the list shows feeds, so the topic grouping
+    /// is worked out here: the verdicts are kept for when the reader
+    /// switches back, and before this the mode showed Haiku every article
+    /// as a story of its own and skipped the review altogether.
+    private func topicGroups() async -> [TopicGroup] {
+        guard settings.groupBySource else { return await settledGroupedInbox() }
+        let inbox = self.inbox, sensitivity = settings.groupingSensitivity
+        let hints = activeHints, frequencies = tokenFrequencies
+        return await withCheckedContinuation { continuation in
+            TopicGrouper.queue.async {
+                continuation.resume(returning: TopicGrouper.group(inbox, sensitivity: sensitivity, hints: hints, frequencies: frequencies))
+            }
+        }
     }
 
     /// Judged already, as this composition or as part of a larger one that
@@ -890,27 +989,28 @@ extension AppStore {
         for ids in compositions where ids.count > 1 { aiReviewed.insert(Set(ids)) }
     }
 
-    /// The current groups (the grouping the user sees, hints included) with
-    /// the batch and anything older than the window removed. In group-by-
-    /// source mode the topic grouping is not at hand, so every article is
-    /// its own story; Claude still sees them all.
+    /// The current topic groups (hints included) with the batch and
+    /// anything older than the window removed. A story hands its label to
+    /// an arrival only when the group wears it (`TopicGroup.headline`):
+    /// a label left on a few members by a group that has since come apart
+    /// is not the story's name.
     private func existingStories(excluding batch: Set<String>, since cutoff: Date, in all: [Article],
                                  groups: [TopicGroup]) -> [GroupingAssistant.Story] {
         var covered = Set<String>()
         var stories: [GroupingAssistant.Story] = []
-        if settings.groupingEnabled, !settings.groupBySource {
+        if settings.groupingEnabled {
             for group in groups {
+                let label = groupingHints.headline(for: group.articles.map(\.id))
                 let members = group.articles.filter { !batch.contains($0.id) && $0.published >= cutoff }
                 guard !members.isEmpty else { continue }
                 covered.formUnion(members.map(\.id))
                 stories.append(.init(ids: members.map(\.id),
                                      headline: members.count > 1 ? group.headline : nil,
                                      members: members.map { ($0.title, $0.sourceTitle) },
-                                     label: groupingHints.headline(for: members.map(\.id))))
+                                     label: label == group.headline ? label : nil))
             }
         }
-        // held arrivals that are not in this batch, and everything in
-        // group-by-source mode
+        // held arrivals that are not in this batch
         for article in all where !batch.contains(article.id) && !covered.contains(article.id) && article.published >= cutoff {
             stories.append(.init(ids: [article.id], headline: nil, members: [(article.title, article.sourceTitle)]))
         }
@@ -940,6 +1040,73 @@ extension AppStore {
     private func merge(_ hints: GroupingHints) {
         groupingHints.merge(hints)
         hintsVersion += 1
+    }
+
+    /// "Why is this here?" for a row of a topic group: what ties the
+    /// article to the other members. The heuristics' links come with the
+    /// words the two titles share, the assist's with the model that made
+    /// the call when the request is still in the log. Worked out on
+    /// demand, off the main thread; nothing is stored with the groups.
+    struct GroupingExplanation: Equatable {
+        struct Line: Equatable, Identifiable {
+            var id: String          // the other article
+            var title: String
+            /// "shares: Марсилия, Левски" or "Claude (Haiku) joined them"
+            var reason: String
+        }
+        var articleID: String
+        var lines: [Line] = []
+        var loading = true
+    }
+
+    func toggleExplanation(for article: Article) {
+        if groupingExplanation?.articleID == article.id { groupingExplanation = nil; return }
+        groupingExplanation = GroupingExplanation(articleID: article.id)
+        Task { [weak self] in
+            guard let self else { return }
+            let lines = await self.explain(article)
+            guard self.groupingExplanation?.articleID == article.id else { return }
+            self.groupingExplanation = GroupingExplanation(articleID: article.id, lines: lines, loading: false)
+        }
+    }
+
+    private func explain(_ article: Article) async -> [GroupingExplanation.Line] {
+        guard let group = await topicGroups().first(where: { $0.articles.contains { $0.id == article.id } }) else { return [] }
+        let members = Set(group.articles.map(\.id)).subtracting([article.id])
+        let inbox = self.inbox, sensitivity = settings.groupingSensitivity
+        let hints = activeHints, frequencies = tokenFrequencies, log = Self.assistLogURL
+        let joined: [Article] = group.articles.filter {
+            members.contains($0.id) && hints.links.contains(GroupingHints.key(article.id, $0.id))
+        }
+        return await withCheckedContinuation { continuation in
+            TopicGrouper.queue.async {
+                var lines: [GroupingExplanation.Line] = joined.map { other in
+                    var reason = "Claude joined them"
+                    if let origin = AssistLog.origin(of: article.title, other.title, in: log) {
+                        let model = origin.model.contains("haiku") ? "Haiku" : origin.model.contains("sonnet") ? "Sonnet" : origin.model
+                        reason = "Claude (\(model)) joined them, \(origin.at.formatted(date: .abbreviated, time: .shortened))"
+                    }
+                    return .init(id: other.id, title: other.title, reason: reason)
+                }
+                let shared = TopicGrouper.links(of: article.id, to: members, in: inbox, sensitivity: sensitivity,
+                                                hints: hints, frequencies: frequencies)
+                for link in shared {
+                    let words = link.words.isEmpty ? "similar wording" : "shares: " + link.words.joined(separator: ", ")
+                    if let both = lines.firstIndex(where: { $0.id == link.other.id }) {
+                        lines[both].reason += " · " + words
+                    } else {
+                        lines.append(.init(id: link.other.id, title: link.other.title, reason: words))
+                    }
+                }
+                // a big story links a member to dozens; the strongest few say why
+                let extra = lines.count - 6
+                if extra > 0 {
+                    lines = Array(lines.prefix(6))
+                    lines.append(.init(id: "more", title: "and \(extra) more in this group", reason: ""))
+                }
+                continuation.resume(returning: lines)
+            }
+        }
     }
 
     /// Forget verdicts about articles that are gone (purged); called from

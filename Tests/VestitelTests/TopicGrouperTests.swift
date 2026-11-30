@@ -243,6 +243,79 @@ struct TopicGrouperTests {
         #expect(groups.first?.headline == "„Да, България“ · документи")
     }
 
+    @Test @MainActor func linksOfAnArticleNameTheSharedWordsAsWritten() {
+        let articles = [
+            article("ОИК-Варна прекрати кметския мандат на Благомир Коцев", minutesAgo: 50),
+            article("Общинската комисия във Варна отстрани Благомир Коцев от кметския пост", minutesAgo: 40),
+            article("Nvidia върна Дженсън Хуанг начело на компанията", minutesAgo: 30),
+        ]
+        let links = TopicGrouper.links(of: articles[0].id, to: [articles[1].id, articles[2].id], in: articles,
+                                       sensitivity: 0.5, hints: GroupingHints(), frequencies: nil)
+        #expect(links.map(\.other.id) == [articles[1].id])
+        // words as the titles write them, not stems
+        #expect(links.first?.words.contains("Коцев") == true)
+    }
+
+    @Test @MainActor func digestNeverJoinsTwoStories() {
+        // The digest names both stories; each keeps its own group and the
+        // digest goes, alone, with one of them.
+        let articles = [
+            article("ОИК-Варна прекрати кметския мандат на Благомир Коцев", minutesAgo: 50),
+            article("Общинската комисия във Варна отстрани Благомир Коцев от кметския пост", minutesAgo: 40),
+            article("Nvidia върна Дженсън Хуанг начело на компанията", minutesAgo: 30),
+            article("Дженсън Хуанг отново е директор на Nvidia", minutesAgo: 20),
+            article("Бизнес закуска: Nvidia върна Дженсън Хуанг; ОИК-Варна отстрани Благомир Коцев", minutesAgo: 10),
+        ]
+        #expect(TopicGrouper.isDigest(articles[4].title))
+        #expect(!TopicGrouper.isDigest(articles[0].title))
+        #expect(TopicGrouper.isDigest("Три минути: Благомир Коцев е отстранен заради отпуска. Дженсън Хуанг се върна"))
+        let groups = TopicGrouper.group(articles, sensitivity: 0.5).filter { $0.articles.count > 1 }
+        #expect(groups.count == 2)
+        #expect(groups.map(\.articles.count).sorted() == [2, 3])
+    }
+
+    @Test @MainActor func linksNeedMoreTheFurtherApartInTime() {
+        // The same warning on another day is another story...
+        let warnings = [
+            article("Жълт код за силен вятър е обявен в седем области в страната"),
+            article("Обявиха жълт код за силен вятър в седем области", minutesAgo: 4 * 24 * 60),
+        ]
+        #expect(TopicGrouper.group(warnings, sensitivity: 0.5).count == 2)
+        #expect(TopicGrouper.group([warnings[0], article(warnings[1].title, minutesAgo: 60)], sensitivity: 0.5).count == 1)
+        // ...while a full name still ties a follow-up a few days later.
+        let followUp = [
+            article("Съдът остави в ареста обвинения за убийството на Слави Бинев"),
+            article("Криминалист: Убийството на Слави Бинев не е било планирано", minutesAgo: 5 * 24 * 60),
+        ]
+        #expect(TopicGrouper.group(followUp, sensitivity: 0.5).count == 1)
+        // Past three weeks nothing does.
+        let old = [followUp[0], article(followUp[1].title, minutesAgo: 30 * 24 * 60)]
+        #expect(TopicGrouper.group(old, sensitivity: 0.5).count == 2)
+    }
+
+    @Test @MainActor func stockPhrasesAndLoneNamesDoNotLink() {
+        // three shared words, none of them somebody or something
+        let raids = [
+            article("Стотици фалшиви парфюми иззе полицията при акция край София"),
+            article("Девет задържани при акция на полицията в столична болница срещу фалшиви ТЕЛК", minutesAgo: 30),
+        ]
+        #expect(TopicGrouper.group(raids, sensitivity: 0.5).count == 2)
+        // one shared name and nothing else: a city and a hotel named after it
+        let petersburg = [
+            article("Масирана атака с дронове срещу Санкт Петербург, има ранена и щети по сгради"),
+            article("Парк хотел \"Санкт Петербург\": Модерната класика в центъра на Пловдив", minutesAgo: 30),
+        ]
+        #expect(TopicGrouper.group(petersburg, sensitivity: 0.5).count == 2)
+    }
+
+    @Test func assistLabelNeedsMostOfTheGroup() {
+        var hints = GroupingHints()
+        hints.headlines = ["a": "Убийството на Бинев", "b": "Убийството на Бинев"]
+        #expect(hints.headline(for: ["a", "b", "c"]) == "Убийството на Бинев")
+        #expect(hints.headline(for: ["a", "b", "c", "d", "e"]) == nil)
+        #expect(hints.headline(for: ["a", "b", "c", "d", "e"], plurality: true) == "Убийството на Бинев")
+    }
+
     @Test @MainActor func latinTitlesAreNotSplitIntoRuns() {
         let t = TopicGrouper.tokens("Woman Unknown Wins Golden Lion At Venice Film Festival")
         #expect(!t.names.contains("woman unknown wins golden lion"))

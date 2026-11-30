@@ -278,9 +278,9 @@ struct OpenAllButton: View {
 
 /// Where a row sits inside a topic group. The group shows one photo as a
 /// full-width banner under its header, so no member row carries a
-/// thumbnail; the lead row keeps the full action bar, members keep their
-/// actions as small icons at the end of the meta line, so a group reads as
-/// one story with its variants, not as N identical cards.
+/// thumbnail. Every row, in a group or on its own, carries its actions as
+/// small icons at the end of the meta line: the lead row once had a larger
+/// bar under that line, and the icons of one group sat in two places.
 enum GroupPlacement {
     case standalone
     case lead
@@ -455,11 +455,15 @@ struct ArticleRow: View {
         .background(Capsule().fill(.quaternary))
     }
 
-    /// Bookmark, copy link, share. The lead and standalone rows show them
-    /// as a bar under the meta line; group members at the end of it.
+    /// Bookmark, copy link, share, at the end of the meta line on every row.
     private func actionButtons(small: Bool) -> some View {
         let isBookmarked = store.isBookmarked(article.id)
         return HStack(spacing: small ? 6 : 10) {
+            // The buttons end at the right edge of the meta line, so the
+            // (i), shown on hover only, goes first, into the empty stretch
+            // before them. Placed last, its hidden slot pushed the three
+            // icons off the edge they share with every other row.
+            if inTopicGroup { whyButton(small: small) }
             RowActionButton(
                 icon: isBookmarked ? "bookmark.fill" : "bookmark",
                 tint: isBookmarked ? .orange : .secondary,
@@ -480,6 +484,52 @@ struct ArticleRow: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { justCopied = false }
             }
             InlineShareButton(url: article.link, small: small)
+        }
+    }
+
+    /// "Why is this here?": what ties this row to the rest of its group,
+    /// one line per article it is linked to. Click to put it away.
+    private func explanationNote(_ explanation: AppStore.GroupingExplanation) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if explanation.loading {
+                Text("Working out why this is here…")
+            } else if explanation.lines.isEmpty {
+                Text("Not linked to another article in this group directly: it came in with one that is.")
+            } else {
+                Text("In this group because of:").fontWeight(.medium)
+                ForEach(explanation.lines) { line in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(line.title).lineLimit(1)
+                        if !line.reason.isEmpty {
+                            Text(line.reason).foregroundStyle(.tertiary).lineLimit(2)
+                        }
+                    }
+                }
+            }
+        }
+        .font(.system(size: 11.5))
+        .foregroundStyle(.secondary)
+        .padding(.vertical, 5)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+        .onTapGesture { store.groupingExplanation = nil }
+    }
+
+    /// A row of a same-story group (not a source block, not on its own).
+    private var inTopicGroup: Bool {
+        placement != .standalone && !hidesSource && article.state == .inbox
+    }
+
+    private func whyButton(small: Bool) -> some View {
+        let open = store.groupingExplanation?.articleID == article.id
+        return RowActionButton(
+            icon: open ? "info.circle.fill" : "info.circle",
+            help: open ? "Hide why this is here" : "Why is this here?",
+            visible: hovering || open,
+            small: small, quiet: true
+        ) {
+            store.toggleExplanation(for: article)
         }
     }
 
@@ -545,9 +595,12 @@ struct ArticleRow: View {
                         Label("muted: \(keyword)", systemImage: "line.3.horizontal.decrease.circle")
                             .foregroundStyle(.tertiary)
                     }
-                    if showsActions, placement == .member {
-                        // group members keep their actions on this line,
-                        // always present, small enough not to read as a bar
+                    if showsActions {
+                        // Every row keeps its actions at the end of this
+                        // line, small enough not to read as a bar. The
+                        // first row of a group and rows on their own used
+                        // to carry a larger bar under the line instead,
+                        // and inside one group the icons sat in two places.
                         Spacer(minLength: 8)
                         actionButtons(small: true)
                     }
@@ -556,12 +609,11 @@ struct ArticleRow: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
-                // Tweet-style action bar, always visible: fixed layout.
-                if showsActions, placement != .member {
-                    actionButtons(small: false)
-                        .padding(.top, 3)
-                }
                 }  // if !compact
+
+                if let explanation = store.groupingExplanation, explanation.articleID == article.id {
+                    explanationNote(explanation)
+                }
             }
 
             Spacer(minLength: 0)
@@ -580,6 +632,7 @@ struct ArticleRow: View {
                 let layout = compact ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 4))
                 layout {
                     if compact, article.link != nil { openButton }
+                    if compact, inTopicGroup { whyButton(small: false) }
                     if canClear {
                         RowActionButton(
                             icon: "xmark",
@@ -617,6 +670,11 @@ struct ArticleRow: View {
                     store.toggleRead(article)
                 }
                 Button("Clear Now") { store.clear(article) }
+                if inTopicGroup {
+                    Button(store.groupingExplanation?.articleID == article.id ? "Hide Why This Is Here" : "Why Is This Here?") {
+                        store.toggleExplanation(for: article)
+                    }
+                }
                 if let key = Sections.key(for: article.link),
                    store.feeds.first(where: { $0.id == article.feedID })?.isLocal == false {
                     Button("Ignore “\(store.sectionName(key))” from \(article.sourceTitle)") { store.muteSection(key) }

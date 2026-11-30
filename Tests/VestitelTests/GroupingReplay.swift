@@ -23,7 +23,7 @@ import Testing
         if let needle = ProcessInfo.processInfo.environment["VESTITEL_TOKENS"] {
             for article in inbox where article.title.contains(needle) {
                 let t = TopicGrouper.tokens(article.title)
-                print("TOK \(article.title)\n    tokens=\(t.tokens.sorted()) names=\(t.names.sorted()) anchors=\(t.anchors.sorted())")
+                print("TOK \(article.title)\n    tokens=\(t.tokens.sorted()) names=\(t.names.sorted()) proper=\(t.proper.sorted()) anchors=\(t.anchors.sorted())")
             }
         }
         if let needle = ProcessInfo.processInfo.environment["VESTITEL_LINKS"] {
@@ -43,6 +43,29 @@ import Testing
         if let path = ProcessInfo.processInfo.environment["VESTITEL_FREQUENCIES"] {
             frequencies = TokenFrequencies.load(from: URL(fileURLWithPath: path))
             print("FREQUENCIES \(Int(frequencies?.titles ?? 0)) titles, mature: \(frequencies?.isMature ?? false)")
+        }
+        // VESTITEL_DUMP=<out.json>: every inbox title with its token sets,
+        // for trying a rule over the whole inbox outside the app.
+        if let out = ProcessInfo.processInfo.environment["VESTITEL_DUMP"] {
+            func sets(_ t: TopicGrouper.TitleTokens) -> [String: Any] {
+                ["tokens": t.tokens.sorted(), "quoted": t.quoted.sorted(), "names": t.names.sorted(),
+                 "anchors": t.anchors.sorted(), "amounts": t.amounts.sorted(),
+                 "phraseAnchors": t.phraseAnchors.sorted(), "context": t.context.sorted(),
+                 "contextNames": t.contextNames.sorted(), "latin": t.latin]
+            }
+            let rows: [[String: Any]] = inbox.map { article in
+                var row = sets(TopicGrouper.tokens(article.title, summary: article.summary))
+                row["id"] = article.id
+                row["title"] = article.title
+                row["summary"] = article.summary ?? ""
+                row["published"] = article.published.timeIntervalSince1970
+                row["feed"] = article.sourceTitle
+                row["link"] = article.link?.absoluteString ?? ""
+                return row
+            }
+            try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys]).write(to: URL(fileURLWithPath: out))
+            print("DUMP \(rows.count) titles to \(out)")
+            return
         }
         for group in TopicGrouper.group(inbox, sensitivity: 0.5, hints: hints, frequencies: frequencies) where group.articles.count > 1 {
             print("=== [\(group.articles.count)] \(group.headline ?? "-")")

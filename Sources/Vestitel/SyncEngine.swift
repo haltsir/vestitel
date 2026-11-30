@@ -26,6 +26,17 @@ struct SyncDocument: Codable {
     /// the newest stamp wins (optional, so pre-1.11 documents decode).
     var settings: AppSettings?
     var settingsUpdatedAt: Date?
+    /// Where the writer's listener can be reached from outside its own
+    /// network, best first (PeerSync.swift). Only in documents sent to a
+    /// paired device, never in the sync folder's.
+    var endpoints: [PeerEndpoint]? = nil
+}
+
+/// An address a device announces for itself: an IP address or a hostname,
+/// and the port its router forwards.
+struct PeerEndpoint: Codable, Equatable, Hashable {
+    var host: String
+    var port: Int
 }
 
 extension AppStore {
@@ -71,7 +82,28 @@ extension AppStore {
         shared.desktopWidgetScreen = nil
         // the Claude grouping assist needs a key this Mac holds
         shared.aiGroupingEnabled = false
+        // so do the devices this Mac is paired with
+        shared.peerSyncEnabled = false
+        shared.peerOutsideAccess = false
+        shared.peerOutsideAddress = ""
         return shared
+    }
+
+    /// `incoming` (another device's preferences) with this Mac's own values
+    /// in every field `syncableSettings` blanks.
+    static func keepingLocalSettings(_ incoming: AppSettings, from local: AppSettings) -> AppSettings {
+        var merged = incoming
+        merged.syncFolderPath = local.syncFolderPath
+        merged.syncPreferences = local.syncPreferences
+        merged.desktopWidgetEnabled = local.desktopWidgetEnabled
+        merged.desktopWidgetTitleSize = local.desktopWidgetTitleSize
+        merged.desktopWidgetFrame = local.desktopWidgetFrame
+        merged.desktopWidgetScreen = local.desktopWidgetScreen
+        merged.aiGroupingEnabled = local.aiGroupingEnabled
+        merged.peerSyncEnabled = local.peerSyncEnabled
+        merged.peerOutsideAccess = local.peerOutsideAccess
+        merged.peerOutsideAddress = local.peerOutsideAddress
+        return merged
     }
 
     nonisolated static func syncEncoder() -> JSONEncoder {
@@ -88,6 +120,12 @@ extension AppStore {
     /// (the folder watcher fires while a placeholder download blocks the
     /// read) queues one follow-up pass instead of being dropped.
     func syncNow() async {
+        await syncFolder()
+        await syncPeers(force: true)
+    }
+
+    /// The sync-folder half of `syncNow`.
+    private func syncFolder() async {
         guard let folder = syncFolderURL else { return }
         if syncInFlight {
             syncQueued = true
@@ -101,7 +139,6 @@ extension AppStore {
                 Task { await self.syncNow() }
             }
         }
-        let unreadBefore = unreadCount
 
         let ownFiles: Set<String> = [ownSyncFileName, ownLegacySyncFileName]
         let docs: [SyncDocument]? = await Task.detached(priority: .utility) {
@@ -125,17 +162,28 @@ extension AppStore {
             return
         }
 
+        if !mergeRemoteDocuments(docs) { scheduleSyncWrite() }
+        let time = Date().formatted(date: .omitted, time: .shortened)
+        syncStatus = docs.isEmpty
+            ? "No other Macs found yet · checked \(time)"
+            : "Merged \(docs.count) other Mac\(docs.count == 1 ? "" : "s") · \(time)"
+        checkLostAndFound()
+    }
+
+    /// Merge other devices' documents (from the sync folder or straight
+    /// from a paired device) into local state; returns whether anything
+    /// changed. A change is saved, which also schedules a rewrite of our
+    /// sync-folder document and a push to paired devices.
+    @discardableResult
+    func mergeRemoteDocuments(_ docs: [SyncDocument]) -> Bool {
+        let unreadBefore = unreadCount
         var changed = false
-        for doc in docs where mergeSyncDocument(doc) {
+        for doc in docs where doc.machineID != machineID && mergeSyncDocument(doc) {
             changed = true
         }
         if collapseDuplicateReposts() { changed = true }
         adoptRemoteSettings(from: docs)
-        if changed {
-            save()   // save() also schedules a rewrite of our sync document
-        } else {
-            scheduleSyncWrite()
-        }
+        if changed { save() }
         // A merge that brought new articles gets the same signals as a fetch
         // that did — unless the popover is open and the user is looking.
         if !popoverOpen, unreadCount > unreadBefore {
@@ -143,11 +191,7 @@ extension AppStore {
             animateMenuBarIcon()
             _ = groupedInbox   // warm the grouping cache off the render path
         }
-        let time = Date().formatted(date: .omitted, time: .shortened)
-        syncStatus = docs.isEmpty
-            ? "No other Macs found yet · checked \(time)"
-            : "Merged \(docs.count) other Mac\(docs.count == 1 ? "" : "s") · \(time)"
-        checkLostAndFound()
+        return changed
     }
 
     /// Adopt the newest remote preferences (last writer wins) when this
@@ -162,9 +206,7 @@ extension AppStore {
         }
         guard let best = candidates.max(by: { $0.updatedAt < $1.updatedAt }),
               best.updatedAt > (settingsUpdatedAt ?? .distantPast) else { return }
-        var adopted = best.settings
-        adopted.syncFolderPath = settings.syncFolderPath
-        adopted.syncPreferences = settings.syncPreferences
+        let adopted = Self.keepingLocalSettings(best.settings, from: settings)
         settingsUpdatedAt = best.updatedAt
         guard adopted != settings else { return }   // stamp caught up; nothing to change
         adoptingSettings = true
@@ -225,6 +267,8 @@ extension AppStore {
     func networkReachabilityChanged(_ reachable: Bool) {
         guard reachable != networkReachable else { return }
         networkReachable = reachable
+        // another network, another router: the old mapping means nothing
+        if reachable { peerOutsideCheckedAt = nil }
         if reachable, syncWriteRequestedAt != nil {
             // a fresh debounce from now: give the cloud client a moment to
             // reconnect before handing it the file
@@ -237,26 +281,7 @@ extension AppStore {
     /// Immediate; the debounced entry point is `scheduleSyncWrite`.
     func writeSyncDocument() {
         guard let folder = syncFolderURL else { return }
-        // lastFetched/lastError are per-machine fetch status, not shared
-        // state — included, every refresh becomes a payload change and the
-        // cloud client re-uploads the whole file even when nothing new came.
-        let sharedFeeds = feeds.map { feed in
-            var f = feed
-            f.lastFetched = nil
-            f.lastError = nil
-            return f
-        }
-        var doc = SyncDocument(
-            machineID: machineID,
-            machineName: Host.current().localizedName ?? "Mac",
-            updatedAt: .distantPast,   // placeholder: excluded from change compare
-            feeds: sharedFeeds, articles: articles, seen: seen,
-            archive: archive, bookmarks: bookmarks,
-            removedFeeds: removedFeeds, removedBookmarks: removedBookmarks,
-            archiveClearedAt: archiveClearedAt,
-            settings: settings.syncPreferences ? Self.syncableSettings(settings) : nil,
-            settingsUpdatedAt: settings.syncPreferences ? settingsUpdatedAt : nil
-        )
+        var doc = buildSyncDocument()
         let encoder = Self.syncEncoder()
         guard let payload = try? encoder.encode(doc), payload != lastSyncPayload else { return }
         doc.updatedAt = Date()
@@ -275,6 +300,31 @@ extension AppStore {
         } catch {
             syncStatus = "Couldn't write to the sync folder."
         }
+    }
+
+    /// This Mac's document as of now, `updatedAt` left at its placeholder
+    /// (excluded from change compares; stamped at writing or sending time).
+    func buildSyncDocument() -> SyncDocument {
+        // lastFetched/lastError are per-machine fetch status, not shared
+        // state — included, every refresh becomes a payload change and the
+        // cloud client re-uploads the whole file even when nothing new came.
+        let sharedFeeds = feeds.map { feed in
+            var f = feed
+            f.lastFetched = nil
+            f.lastError = nil
+            return f
+        }
+        return SyncDocument(
+            machineID: machineID,
+            machineName: Self.machineName,
+            updatedAt: .distantPast,   // placeholder: excluded from change compare
+            feeds: sharedFeeds, articles: articles, seen: seen,
+            archive: archive, bookmarks: bookmarks,
+            removedFeeds: removedFeeds, removedBookmarks: removedBookmarks,
+            archiveClearedAt: archiveClearedAt,
+            settings: settings.syncPreferences ? Self.syncableSettings(settings) : nil,
+            settingsUpdatedAt: settings.syncPreferences ? settingsUpdatedAt : nil
+        )
     }
 
     /// (Re)start the folder watcher after a sync-folder change. Called from

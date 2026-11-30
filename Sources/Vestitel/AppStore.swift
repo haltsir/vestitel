@@ -51,6 +51,7 @@ final class AppStore: ObservableObject {
             }
             save()
             updateSyncFolderWatcher()
+            updatePeerSync()
         }
     }
 
@@ -58,12 +59,19 @@ final class AppStore: ObservableObject {
 
     /// Long-run title vocabulary for the grouper's rarity test (TokenFrequencies.swift).
     var tokenFrequencies = TokenFrequencies()
+    private var notedTitles = Set<String>()
     private var frequenciesDirty = false
     /// The Anthropic API key, read from its own file at launch; nil = no key.
     var aiKey: String? = nil
     /// What the last run did, or why it failed; shown under the toggle.
     @Published var aiStatus = ""
+    /// The "Why is this here?" note open under one inbox row, if any.
+    @Published var groupingExplanation: GroupingExplanation?
     var aiTask: Task<Void, Never>? = nil
+    /// The totals line of the grouping report (GroupingReport.swift).
+    @Published var groupingReportLine = ""
+    /// What the assist run under way has decided so far, for the report.
+    var reportDraft = ReportDraft()
     /// Arrivals already asked about a second time after a dropped verdict (in-memory).
     var aiRetried = Set<String>()
     /// Every same-story verdict so far (persisted, pruned with the articles).
@@ -98,8 +106,13 @@ final class AppStore: ObservableObject {
     /// article id, or "group:<id>" for a block's header); nil until a key
     /// starts it. In-memory, and simply ignored once it names nothing shown.
     @Published var inboxCursor: String? = nil
-    /// Article ids of the last keyboard clears, newest last (U undoes one).
+    /// Article ids of the last clears, newest last, one batch per clear
+    /// however it was made (a key, a row's ×, a swipe, a block's ×, Clear,
+    /// "older than"); U or the footer's undo button brings one back.
     var triageUndo: [[String]] = []
+    /// True for a few seconds after a clear: the footer offers to undo it.
+    @Published var undoOffered = false
+    private var undoOfferExpiry: DispatchWorkItem?
     /// Section key ("corner.dir.bg/futbol") to the name its feed gives it
     /// ("Футбол"), learned from the `<category>` of every fetched item.
     var sectionLabels: [String: String] = [:]
@@ -154,6 +167,50 @@ final class AppStore: ObservableObject {
     /// Vestitel sync files Google Drive parked in its Lost & Found (Settings
     /// explains them and offers to trash them).
     @Published var lostAndFoundCopies: [LostAndFoundCopy] = []
+
+    // MARK: Peer sync state (see PeerSync.swift)
+
+    /// Devices this Mac is paired with (`peers.json`, never in state.json).
+    @Published var peers: [PeerRecord] = AppStore.loadPeers()
+    /// Other Vestitels Bonjour can see right now.
+    @Published var nearbyPeers: [NearbyPeer] = []
+    /// The code on screen while a pairing waits for the user.
+    @Published var pairingPrompt: PairingPrompt? = nil
+    /// Per paired device: why the last exchange failed, if it did.
+    @Published var peerStatus: [String: String] = [:]
+    /// A pairing or listening problem, shown under the device list.
+    @Published var peerMessage: String? = nil
+    @Published var peerListeningPort: UInt16? = nil
+    /// A pairing this Mac asked for is under way.
+    @Published var peerPairingBusy = false
+    /// The Settings section with the device list is on screen: pairing
+    /// requests are accepted only then.
+    var peerSettingsVisible = false
+    var pairingContinuation: CheckedContinuation<Bool, Never>? = nil
+    var peerListener: PeerListener? = nil
+    var peerBrowser: PeerBrowser? = nil
+    /// Per paired device, the digest of this Mac's document at the last
+    /// exchange: a push skips a device while it is unchanged.
+    var peerSyncedDigest: [String: Data] = [:]
+    var peerSyncInFlight = false
+    /// 1 = a push, 2 = a forced round asked for while one was running.
+    var peerSyncQueued = 0
+    var peerPushRequestedAt: Date? = nil
+    var peerPushTimer: Timer? = nil
+    /// Outside addresses this Mac announces to paired devices (empty while
+    /// outside access is off or the router would not cooperate).
+    var peerAnnouncedEndpoints: [PeerEndpoint] = []
+    /// What the Settings page says about being reachable from outside.
+    @Published var peerOutsideStatus: String? = nil
+    /// The port mapping the router currently holds for this Mac.
+    var peerPortMapping: PortMapper.Mapping? = nil
+    var peerOutsideCheckedAt: Date? = nil
+    var peerOutsideInFlight = false
+    var peerOutsideQueued = false
+    /// Consecutive failed checks: one miss keeps the announced address.
+    var peerOutsideFailures = 0
+    /// The settings and port the last check was made for.
+    var peerOutsideApplied = ""
 
     // MARK: Updater state (see Updater.swift)
 
@@ -417,6 +474,7 @@ final class AppStore: ObservableObject {
             articles[i].state = .cleared
             articles[i].clearedAt = now
         }
+        noteClear(Array(ids))
         save()
     }
 
@@ -515,8 +573,25 @@ final class AppStore: ObservableObject {
             articles[i].state = .cleared
             articles[i].clearedAt = now
         }
-        triageUndo.append(Array(ids))
+        noteClear(Array(ids))
         save()
+    }
+
+    /// Every clear is one undoable batch (the Android app's rule, ported
+    /// in 1.34: before it only keyboard clears and "older than" were).
+    /// The offer in the footer lasts a few seconds; U works for as long
+    /// as the batch is remembered.
+    func noteClear(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        triageUndo.append(ids)
+        if triageUndo.count > 50 { triageUndo.removeFirst(triageUndo.count - 50) }
+        undoOffered = true
+        undoOfferExpiry?.cancel()
+        let expiry = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.undoOffered = false }
+        }
+        undoOfferExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: expiry)
     }
 
     func addMutedKeyword(_ raw: String) {
@@ -735,11 +810,13 @@ final class AppStore: ObservableObject {
         NotificationManager.shared.setup()
         aiKey = Self.loadAIKey()
         load()
+        updatePeerSync()   // load() gets there through settings.didSet, unless there was no state file
         // the long-run vocabulary; the first run with it seeds the table
         // with every title on hand (after load(), or there are none)
-        if let table = TokenFrequencies.load(from: Self.frequenciesURL) {
+        if let table = TokenFrequencies.load(from: Self.frequenciesURL), table.revision == TokenFrequencies.currentRevision {
             tokenFrequencies = table
         } else {
+            tokenFrequencies.revision = TokenFrequencies.currentRevision
             for article in articles { tokenFrequencies.record(TopicGrouper.tokens(article.title).recorded) }
             frequenciesDirty = true
         }
@@ -756,7 +833,12 @@ final class AppStore: ObservableObject {
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.flushSyncWrite(); self?.saveFrequencies() }
+            MainActor.assumeIsolated {
+                self?.flushSyncWrite()
+                self?.saveFrequencies()
+                // the router should not keep forwarding to an app that is gone
+                if let mapping = self?.peerPortMapping { PortMapper.unmapBeforeQuitting(mapping) }
+            }
         }
         sweep()
         // Warm the grouping caches (tokens, name tags, embeddings) now, on
@@ -1300,10 +1382,12 @@ final class AppStore: ObservableObject {
     }
 
     func clear(_ article: Article) {
+        guard article.state == .inbox else { return }
         mutate(article) {
             $0.state = .cleared
             $0.clearedAt = Date()
         }
+        noteClear([article.id])
         save()
     }
 
@@ -1331,11 +1415,13 @@ final class AppStore: ObservableObject {
             articles[i].state = .cleared
             articles[i].clearedAt = now
         }
+        noteClear(Array(ids))
         save()
     }
 
     func clearInbox() {
         let now = Date()
+        noteClear(articles.filter { $0.state == .inbox && !isHeld($0) }.map(\.id))
         // held articles are exempt: "Clear Inbox" clears what the user sees,
         // never articles they were never shown
         for i in articles.indices where articles[i].state == .inbox && !isHeld(articles[i]) {
@@ -1391,6 +1477,8 @@ final class AppStore: ObservableObject {
 
         if changed { save() }
 
+        refreshOutsideAccessIfDue()
+
         // The daily update check rides this timer instead of a one-shot timer
         // aimed at 12:30, which sleep or a late launch would silently miss.
         maybeRunDailyUpdateCheck()
@@ -1427,6 +1515,9 @@ final class AppStore: ObservableObject {
         // machine-local: never taken from another Mac's export
         incoming.syncFolderPath = settings.syncFolderPath
         incoming.syncPreferences = settings.syncPreferences
+        incoming.peerSyncEnabled = settings.peerSyncEnabled
+        incoming.peerOutsideAccess = settings.peerOutsideAccess
+        incoming.peerOutsideAddress = settings.peerOutsideAddress
         settings = incoming
         var added = 0
         for exported in doc.feeds where !feeds.contains(where: { $0.url == exported.url }) {
@@ -1495,6 +1586,9 @@ final class AppStore: ObservableObject {
     /// Counts a title into the long-run vocabulary (`TokenFrequencies`);
     /// called for every article that enters `articles`, whatever its state.
     func noteTitle(_ title: String) {
+        // once per title per run: an article that keeps coming back (a
+        // sync merge adopting it again after every purge) is one title
+        guard notedTitles.insert(title).inserted else { return }
         tokenFrequencies.record(TopicGrouper.tokens(title).recorded)
         frequenciesDirty = true
     }
@@ -1528,6 +1622,7 @@ final class AppStore: ObservableObject {
             try? data.write(to: Self.stateURL, options: .atomic)
         }
         scheduleSyncWrite()
+        schedulePeerPush()
     }
 
     private func load() {

@@ -141,6 +141,19 @@ struct InboxView: View {
                 .buttonStyle(HoverButtonStyle())
                 .help(allFolded ? "Expand all groups (⌥→)" : "Collapse all groups (⌥←)")
             }
+            // Offered for a few seconds after any clear, mouse or key
+            // (`AppStore.noteClear`); U does the same for longer.
+            if store.undoOffered, !openConfirming {
+                Button {
+                    _ = store.triage(.undo)
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(height: 15)
+                }
+                .buttonStyle(HoverButtonStyle())
+                .help("Undo the last clear (U)")
+            }
             let visible = store.visibleInbox
             let scoped = store.selectedSmartInbox != nil || store.isInboxFiltering
             // fixed, so a full row squeezes the status text and the fold

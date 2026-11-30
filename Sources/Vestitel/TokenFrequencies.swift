@@ -28,6 +28,15 @@ struct TokenFrequencies: Codable, Equatable {
     /// since one day's rare word is often a month's common one.
     static let specificRate = 0.003
 
+    /// Bumped when tables written so far cannot be trusted. 2: before
+    /// 1.34 a handful of titles were counted some two thousand times each
+    /// (the same articles adopted again on every sync merge), which filled
+    /// the table to its cap, halved every real count and left nearly every
+    /// word looking rare. A table of another revision is thrown away and
+    /// seeded again from the articles on hand.
+    static let currentRevision = 2
+    var revision: Int? = nil
+
     private(set) var titles: Double = 0
     private(set) var counts: [String: Double] = [:]
 

@@ -35,14 +35,19 @@ remembered in **Archive**; anything you want to keep is a **Bookmark**.
   stemmer, plus Apple NaturalLanguage sentence embeddings for English; digest
   rubrics such as "Бизнес глобус:" and price words are ignored). Click the
   header to collapse the group, swipe or × to clear it. Tune or turn off in
-  Settings.
+  Settings. Optionally Claude refines the groups (your own Anthropic API key):
+  it joins same-story articles the word matching misses and splits groups that
+  mix stories. Hover a row in a group and click (i), or right-click it, to see
+  why it is there; Settings keeps a report of where the word matching and
+  Claude disagreed.
 - **Group by source**: the Inbox header's grid button switches to one block
   per feed instead of topic groups. A feed that spans several sections
   (Dir.bg's Футбол, Свят, Политика…) becomes one block per section, largest
   first, so a whole rubric can be folded or cleared at once.
 - **Keyboard triage**: with the Inbox open, ↓ ↑ (or J K) move a cursor through
   the list, Space (or X) clears the row and moves on, Return (or O) opens it,
-  B bookmarks, U undoes the last clear. On a block's header Space clears the
+  B bookmarks, U undoes the last clear (any clear, mouse ones too; the footer
+  also offers an undo button for a few seconds). On a block's header Space clears the
   whole block; ← → fold and unfold it, ⌥← ⌥→ (or Collapse / Expand in the
   footer) all of them. Esc puts the cursor
   away.
@@ -69,6 +74,15 @@ remembered in **Archive**; anything you want to keep is a **Bookmark**.
   file. Clearing on one Mac clears everywhere, and restoring an article
   from Cleared sticks: the latest action wins. Preferences stay per Mac unless you turn on preference sync, after
   which the newest change wins everywhere.
+- **Sync with nearby devices**: pair Vestitel with another Mac or with the
+  Android app and the two exchange changes directly whenever they share a
+  network: no cloud folder, no server. Pair once by comparing a six-digit
+  code on both screens (Settings → Sync Between Devices); everything after
+  is encrypted with a key only the two devices hold. Works alongside folder
+  sync, and any device passes on what it learned from the others. Turn on
+  "Reachable from other networks" and the Mac asks the router to forward a
+  port and tells paired devices its outside address, so a phone can sync
+  from anywhere; a hostname or a hand-forwarded port can be entered instead.
 - **Desktop widget**: a big copy of the Inbox that lives on the desktop
   under your windows, in huge type, with new articles sliding in on top as
   they arrive, highlighted for five seconds so a glance shows what's new. No scrollbar, but it scrolls with the wheel or trackpad and pans when
@@ -157,8 +171,13 @@ Sources/Vestitel/
   FeedParser.swift         dependency-free RSS 2.0 / RSS 1.0 / Atom parser
   LocalSources.swift       events drop folder + vestitel://add URL scheme
   SyncEngine.swift         multi-Mac sync through a shared folder
+  PeerProtocol.swift       pairing and sync between devices on one network
+  PeerSync.swift           its sockets, Bonjour discovery and store side
+  PortMapper.swift         asks the router for a forwarded port (NAT-PMP, UPnP)
   Updater.swift            signed self-update from GitHub releases
   TopicGrouper.swift       cross-source topic clustering
+  GroupingAssistant.swift  optional Claude assist for the grouping
+  GroupingReport.swift     where the grouping rules and the assist disagree
   NotificationManager.swift, MenuBarIcon.swift, SourcePalette.swift, FaviconStore.swift
   Views/                   popover UI (Inbox, Cleared, Bookmarks, Archive, Settings)
 Tools/sign-release.swift   signs a release zip with the ed25519 release key

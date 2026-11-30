@@ -1,0 +1,57 @@
+# Parity ledger: macOS
+
+What this app built that the Android app may need, and what it ported from there. The rules are in `.claude/rules/platform-parity.md`; the Android ledger is `../android/docs/parity.md`. An entry here is pending for Android until the Android ledger lists its id under "Ported here".
+
+**Baseline.** The Android app was ported from this app at version 1.33 (commit `956c003`). Everything this app had at that point is either in the Android app or listed under "What is different from the Mac app" in its README; that list is the record for the baseline. Entries below start after it: anything built here after 1.33 that is not a port from Android belongs under "Built here".
+
+## Built here
+
+### adopt-keeps-device-settings
+Released in 1.34.0. Adopting another device's preferences (preference sync) and importing a settings file keep this device's own value for every per-device field, not only the sync folder and the toggle: adoption used to reset the desktop widget (on/off, size, frame, screen) and the Claude assist toggle to their defaults, because the sender blanks those fields.
+- Where: `AppStore.keepingLocalSettings` in `SyncEngine.swift`, used by `adoptRemoteSettings`; the list mirrors `syncableSettings`.
+- For the Android app: **applies**, to check rather than to port blindly: its `adoptRemoteSettings` keeps `syncFolderPath`, `syncPreferences` and `aiGroupingEnabled`. Whatever else `syncableSettings` blanks there (the widget fields, any device setting kept inside `AppSettings`) must be kept too.
+- Must not get wrong: the rule is "every field `syncableSettings` blanks is restored from the local value"; a field added to one list and not the other is this bug again.
+
+### status-text-colour
+Released in 1.34.0. Error and warning lines keep the normal text colour and carry their colour in a leading icon (green check, orange triangle, red circle). The owner, looking at the Mac's sync settings on 2026-11-26: "red/orange text on a grey background reads extremely bad".
+- Where: `StatusNote` in `Views/PeerSyncSection.swift`, used for peer and folder sync status, feed errors and "Couldn't…" subtitles in Settings.
+- For the Android app: **applies** if it sets status or error text in red or orange on a grey or translucent surface. Unclear from here whether it does; a Material error colour on an opaque surface may read fine, which is the Android session's call.
+
+### grouping-cohesive-clusters
+Released in 1.34.0. Topic groups no longer fuse through one stray link. Pair links are collected as edges and clustered: small groups join freely, two groups of four or more need two members on each side linked across; digest headlines ("Бизнес закуска: A; B; C") attach to one group and never bridge two; links need more the further apart the articles are (2, 7, 21 days); three shared words need a name-like word among them; a name alone never links; rarity is measured away from the pair's own days; the name of a running story (12 or more carriers within days, hardly any before) links its carriers; an assist label needs most of the group.
+- Where: `TopicGrouper.swift` (`Edge`, `cluster`, `witnesses`, `isDigest`, `rare`, `storyName`, `someone`, `beyondName`, `TitleTokens.proper`, `sentenceStarts`), `GroupingHints.headline(for:plurality:)`; tests `digestNeverJoinsTwoStories`, `linksNeedMoreTheFurtherApartInTime`, `stockPhrasesAndLoneNamesDoNotLink`, `assistLabelNeedsMostOfTheGroup`, and the changed `longRunFrequenciesOverruleTheInboxLocalCount`. The "Grouping, how links become groups" paragraph in CLAUDE.md is the description.
+- For the Android app: **applies**. `grouping/TopicGrouper.kt` is a line-for-line port of the old grouper and has every fault this fixes.
+- Must not get wrong: digests are excluded from the witness count as well as from starting groups (two digests naming the same two stories are two witnesses otherwise); the rarity fallback below 300 titles from other days (tests put every article in one minute); edges are ordered by strength, then indices, so the result does not depend on dictionary order.
+
+### token-frequencies-revision
+Released in 1.34.0. The long-run vocabulary file carries a `revision`; a file of another revision is discarded and seeded from the articles on hand, and a title is counted once per run.
+- Where: `TokenFrequencies.currentRevision`, the load in `AppStore.init`, `noteTitle`.
+- For the Android app: **applies** if its table can be fed the same way (adoption in a sync merge calling `noteTitle` for an article that was purged and adopted again). Check a real `token-frequencies.json` for tokens with counts in the hundreds that belong to one headline.
+
+### assist-reviews-its-own-joins
+Released in 1.34.0. The review pass now also checks the groups the first (Haiku) pass formed or joined, once per composition, with no age limit on what it reviews; it runs in group-by-source mode too, on a topic grouping worked out for it; and a label from the assist is shown only when it shares a word with a member's title or summary, and handed to a joining arrival only when the group wears it. The review goes out ten groups to a request (four requests a run), and in a split the members the answer does not list stay together instead of each standing alone.
+- Where: `GroupingAssistant.swift` (`runReviewPass`, `review`, `reviewBatch`, `reviewRounds`, `topicGroups`, `existingStories`, the remainder story and the merged composition in `parseReview`, `sameStoryDefinition` and `reviewSystemPrompt`), `TopicGrouper.labelFits`; tests `labelHasToNameSomethingInTheGroup`, `membersASplitDoesNotListStayTogether`, the changed `parseReviewTurnsSplitsIntoExclusionsAndMergesIntoLinks`.
+- For the Android app: **applies**. It has the assist (`grouping/GroupingAssistant.kt`, `data/GroupingAssist.kt`); whether it has a by-source mode that skips the review is for the session there to check.
+- Must not get wrong: a composition the review merged is marked reviewed, or the two models take turns over the same group every run; a split wins over a later join (the grouper skips an assist link between components with an exclusion across them, `parseReview(apart:)` ignores such a merge; tests `joinDoesNotFuseWhatASplitPulledApart` and the `held` case in `parseReviewTurnsSplitsIntoExclusionsAndMergesIntoLinks`), because the review merged back halves it had split two runs earlier; the prompt and the parser change together (a parser that keeps unlisted members together under the old prompt, which said to leave loners out, never separates a pair).
+
+### why-is-this-here
+Released in 1.34.0. A row in a topic group has "Why Is This Here?" in its context menu and as an (i) button on hover: a note under the row lists the articles it is linked to, with the words the two titles share, or the Claude model that joined them and when.
+- Where: `TopicGrouper.links(of:to:in:)`, `AssistLog.origin`, `AppStore.toggleExplanation` (in `GroupingAssistant.swift`), `ArticleRow.explanationNote`; tests `linksOfAnArticleNameTheSharedWordsAsWritten`, `logTellsWhichModelJoinedTwoArticles`.
+- For the Android app: **applies**, behind whatever the phone uses for row actions (a long press).
+- Must not get wrong: the links are worked out over the whole inbox, not the group's members alone (rarity changes with what else is there, and the answer would name links the real grouping never made).
+
+### grouping-report
+Released in 1.34.0. After each assist run the app records where the rules and the assist disagree: links the rules made that the review split (with the rule and the shared words), joins Claude made that the review split, and joins the rules missed. Settings shows a line of totals for the last 30 days and opens the full report as text.
+- Where: `GroupingReport.swift` (entries, totals, text, the store side), `TopicGrouper.heuristicLinks` and the rule name on every `link(...)`, the `reportDraft` lines in `GroupingAssistant.swift`, the row in `SettingsView.aiKeyRow`; tests `GroupingReportTests`.
+- For the Android app: **applies** where it runs the assist. The file is per device and never synced, so the two reports are separate; the rule names should match so they can be read side by side.
+- Must not get wrong: nothing reads the report back into the grouping (the owner's decision); a split pair that no rule links directly is not a wrong link.
+
+## Ported here
+
+- `peer-sync`: released in 1.34.0. `PeerProtocol.swift`, `PeerSync.swift`, `Views/PeerSyncSection.swift`; tests `PeerProtocolTests` (the spec's vectors, both roles over an in-memory pipe). Paired and synced both ways with the Android repo's `PeerHarness`; not yet tried against the Android app itself. Differences: the Mac listens whenever it runs with the toggle on; pairing requests are accepted while the popover is open on Settings; a device that cannot be reached shows no error; there is no per-device typed outside address (the address typed at pairing is "where it last answered").
+- `peer-sync-outside-endpoints`: released in 1.34.0. `PortMapper.swift` (NAT-PMP, then UPnP IGD), `refreshOutsideAccess` and `peerAddresses(for:)` in `PeerSync.swift`; tests `PortMapperTests`, and the frame-limit and endpoint cases in `PeerProtocolTests`. The Mac announces (router's address, or a typed host[:port] override) and consumes. Off by default. Mapping, announcing and unmapping were exercised against a real UPnP router; NAT-PMP only through its byte-level tests.
+- `about-build-number`: not ported. The Mac's two version keys are always equal, so there is no build number to show.
+
+- `undo-every-clear`: released in 1.34.0. Every clear records a batch in `AppStore.noteClear` (a row's ×, a swipe, a block's ×, Clear, "older than", the desktop widget, the keys); U undoes the last one as before, and the Inbox footer shows an undo button for 8 seconds after a clear. Differences: a button in the footer where the phone shows a bar, and the test `clearsAreUndoable` did not come across, because no test here builds an `AppStore` (it reads the real state directory and starts refreshing); the undo itself is the code keyboard undo already used.
+
+Nothing pending from Android as of 2026-11-30.

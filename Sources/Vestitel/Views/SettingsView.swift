@@ -79,9 +79,7 @@ struct SettingsView: View {
             }
 
             if let feedError {
-                Label(feedError, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.red)
+                StatusNote(text: feedError, kind: .problem)
             } else if let clipboardHint, !newFeedURL.isEmpty {
                 Label(clipboardHint, systemImage: "doc.on.clipboard")
                     .font(.system(size: 11.5))
@@ -317,6 +315,17 @@ struct SettingsView: View {
                 }
                 .buttonStyle(HoverButtonStyle())
             }
+            SettingRow(
+                title: "Grouping report",
+                subtitle: store.groupingReportLine.isEmpty
+                    ? "Where the word matching and Claude disagree, collected from each review. Nothing yet."
+                    : store.groupingReportLine
+            ) {
+                Button("Open Report") { store.openGroupingReport() }
+                    .buttonStyle(HoverButtonStyle())
+                    .disabled(store.groupingReportLine.isEmpty)
+            }
+            .onAppear { store.refreshGroupingReportLine() }
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
@@ -507,7 +516,7 @@ struct SettingsView: View {
 
     private var syncSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("Sync Between Macs")
+            sectionHeader("Sync Between Devices")
 
             if let path = store.settings.syncFolderPath {
                 VStack(alignment: .leading, spacing: 2) {
@@ -518,10 +527,13 @@ struct SettingsView: View {
                         .truncationMode(.middle)
                         .help(path)
                     if let status = store.syncStatus {
-                        Text(status)
-                            .font(.system(size: 11))
-                            .foregroundStyle(status.hasPrefix("Merged") || status.hasPrefix("No other")
-                                ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.red))
+                        if status.hasPrefix("Merged") || status.hasPrefix("No other") {
+                            Text(status)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                        } else {
+                            StatusNote(text: status, kind: .problem, size: 11)
+                        }
                     }
                 }
                 ForEach(store.lostAndFoundCopies) { copy in
@@ -569,6 +581,8 @@ struct SettingsView: View {
             Text("Pick a cloud-synced folder (e.g. inside Google Drive) and choose the same folder on every Mac. Feeds, read/cleared state, bookmarks and the never-show-again list merge automatically; each Mac writes only its own file, so there are no conflicts. Preferences stay per-Mac unless you turn on preference sync.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
+
+            PeerSyncSection()
         }
     }
 
@@ -849,10 +863,14 @@ struct SettingRow<Control: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 13))
-                Text(subtitle)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(subtitle.hasPrefix("Couldn't") ? AnyShapeStyle(.red) : AnyShapeStyle(.tertiary))
-                    .fixedSize(horizontal: false, vertical: true)
+                if subtitle.hasPrefix("Couldn't") {
+                    StatusNote(text: subtitle, kind: .problem)
+                } else {
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
             control
@@ -1201,9 +1219,7 @@ struct FeedRowView: View {
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                 if let error = feed.lastError {
-                    Text(error)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.red)
+                    StatusNote(text: error, kind: .problem, size: 11)
                         .lineLimit(2)
                 }
             }

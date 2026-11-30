@@ -52,13 +52,18 @@ struct GroupingHints: Equatable {
     var isEmpty: Bool { links.isEmpty && headlines.isEmpty && exclusions.isEmpty && unlabelled.isEmpty }
 
     /// The headline most members of `ids` carry, nil when none does.
-    func headline(for ids: [String]) -> String? {
+    func headline(for ids: [String], plurality: Bool = false) -> String? {
         guard !headlines.isEmpty else { return nil }
         var counts: [String: Int] = [:]
         for id in ids {
             if let headline = headlines[id] { counts[headline, default: 0] += 1 }
         }
-        return counts.max { a, b in a.value < b.value || (a.value == b.value && a.key > b.key) }?.key
+        // The label has to be the group's: one most members carry. A
+        // plurality among the labelled was enough before, and a group of
+        // twenty-one wore the name five of its members had been given.
+        guard let best = counts.max(by: { a, b in a.value < b.value || (a.value == b.value && a.key > b.key) }),
+              plurality || best.value * 2 > ids.count else { return nil }
+        return best.key
     }
 
     /// Drop everything that refers to an id no longer in `present`.
@@ -279,6 +284,10 @@ enum TopicGrouper {
         /// name and quoted phrase in title and context: "Шелли груп" and
         /// "Shelly Group" meet here as "shelli grup".
         var latin: [String: String] = [:]
+        /// Single words written as names: capitalised away from the start
+        /// of the title or of a sentence, or all capitals ("Марсилия",
+        /// "УЕФА", "Nvidia"). A subset of `tokens`.
+        var proper: Set<String> = []
     }
 
     /// A multi-word name as a token (stemmed, lowercased) and its Latin key.
@@ -292,6 +301,73 @@ enum TopicGrouper {
     /// Debug hook (the replay harness, `VESTITEL_LINKS`): called with both
     /// titles and the rule that linked them, for every heuristic link.
     static var trace: ((String, String, String) -> Void)?
+
+    /// Called for every heuristic link of the pass under way (`links(of:)`).
+    private static var observer: ((Int, Int, Double, String) -> Void)?
+
+    /// One heuristic link of an article: the other end and the words the
+    /// two share, as they are written in the titles.
+    struct SharedWords {
+        var other: Article
+        var words: [String]
+        var strength: Double
+    }
+
+    /// Why `id` sits where it does, as far as the heuristics go: its links
+    /// to the articles in `members`, strongest first. Runs the whole pass
+    /// again (rarity and the story-name rule depend on the whole inbox),
+    /// so call it on `queue`, which also keeps `observer` to one pass.
+    static func links(of id: String, to members: Set<String>, in articles: [Article], sensitivity: Double,
+                      hints: GroupingHints, frequencies: TokenFrequencies?) -> [SharedWords] {
+        guard let subject = articles.first(where: { $0.id == id }) else { return [] }
+        var found: [String: Double] = [:]
+        observer = { a, b, strength, _ in
+            let other = articles[a].id == id ? articles[b].id : articles[b].id == id ? articles[a].id : nil
+            if let other, members.contains(other) { found[other] = max(found[other] ?? 0, strength) }
+        }
+        _ = group(articles, sensitivity: sensitivity, hints: hints, frequencies: frequencies)
+        observer = nil
+        return articles.filter { found[$0.id] != nil }.map { other in
+            SharedWords(other: other, words: sharedWords(subject, other), strength: found[other.id] ?? 0)
+        }.sorted { $0.strength > $1.strength }
+    }
+
+    /// The words two articles share (titles and summary context), as written.
+    static func sharedWords(_ a: Article, _ b: Article) -> [String] {
+        let mine = tokens(a.title, summary: a.summary), theirs = tokens(b.title, summary: b.summary)
+        return written(mine.tokens.union(mine.context).intersection(theirs.tokens.union(theirs.context)), in: [a, b])
+    }
+
+    /// Every pair the heuristics link in `articles`, by `GroupingHints.key`,
+    /// with the rule that linked it (the strongest, when several did).
+    /// A whole pass; call it on `queue` like `links(of:)`.
+    static func heuristicLinks(in articles: [Article], sensitivity: Double,
+                               frequencies: TokenFrequencies?) -> [String: String] {
+        var found: [String: (rule: String, strength: Double)] = [:]
+        observer = { a, b, strength, rule in
+            let key = GroupingHints.key(articles[a].id, articles[b].id)
+            if strength > found[key]?.strength ?? -1 { found[key] = (rule, strength) }
+        }
+        _ = group(articles, sensitivity: sensitivity, frequencies: frequencies)
+        observer = nil
+        return found.mapValues(\.rule)
+    }
+
+    /// Tokens are stems; this is each one as a title or summary writes it
+    /// (the first word that stems to it), in a stable order.
+    private static func written(_ tokens: Set<String>, in articles: [Article]) -> [String] {
+        let words = articles.flatMap { [$0.title, $0.summary ?? ""] }
+            .flatMap { $0.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) }
+        var seen = Set<String>()
+        return tokens.sorted().compactMap { token in
+            guard !token.hasPrefix("#") else { return nil }
+            let parts = token.split(separator: " ").map { part in
+                words.first { stem($0.lowercased()) == part }.map(String.init) ?? String(part)
+            }
+            let text = parts.joined(separator: " ")
+            return seen.insert(text.lowercased()).inserted ? text : nil
+        }
+    }
 
     static func tokens(_ title: String, summary: String? = nil) -> TitleTokens {
         let cacheKey = summary.map { title + "\u{0}" + $0 } ?? title
@@ -353,11 +429,16 @@ enum TopicGrouper {
         }
         var previous: String?        // last kept word, nil after any dropped word
         var previousLoose: String?   // last kept word, nil after a dropped word of 3+ letters
+        let sentenceStarts = Self.sentenceStarts(in: remainder)
         for word in plainWords {
             var single = Set<String>()
             insertWord(word, into: &single)
             result.tokens.formUnion(single)
             if let token = single.first {
+                if let first = word.first, first.isUppercase,
+                   (word.count >= 2 && word.allSatisfy { $0.isUppercase || $0.isNumber || $0 == "-" }) || !sentenceStarts.contains(word) {
+                    result.proper.insert(token)
+                }
                 if let previous { result.anchors.insert(previous + " " + token) }
                 if let previousLoose { result.phraseAnchors.insert(previousLoose + " " + token) }
                 previous = token
@@ -573,6 +654,29 @@ enum TopicGrouper {
         return phrases
     }
 
+    /// The words that open the text or a sentence in it (after ". ",
+    /// "? ", "! ", a colon, a dash or an opening quote): their capital
+    /// letter says nothing about whether they are names.
+    private static func sentenceStarts(in text: String) -> Set<String> {
+        var starts = Set<String>()
+        var expecting = true
+        var current = ""
+        for ch in text {
+            if ch.isLetter || ch.isNumber || (ch == "-" && !current.isEmpty) {
+                current.append(ch)
+                continue
+            }
+            if !current.isEmpty {
+                if expecting { starts.insert(current) }
+                expecting = false
+                current = ""
+            }
+            if ".?!:;|–—".contains(ch) { expecting = true }
+        }
+        if !current.isEmpty, expecting { starts.insert(current) }
+        return starts
+    }
+
     private static func words(in text: Substring) -> [String] {
         // A hyphen between alphanumerics is part of the word: "22-годишна"
         // and "Е-79" are single, highly distinctive tokens — split apart,
@@ -773,22 +877,32 @@ enum TopicGrouper {
             for key in hints.exclusions {
                 if let (a, b) = pair(key) { apart[a, default: []].insert(b); apart[b, default: []].insert(a) }
             }
-            for key in hints.links {
-                if let (a, b) = pair(key) { union(a, b) }
+            // A join never fuses two sets of articles a split pulled
+            // apart: the review split the Spanish election into the
+            // campaign and the result, merged the halves again on a later
+            // run, and that one link overrode fourteen excluded pairs.
+            // Between the same model's two answers the split wins, a
+            // wrong merge being the worse mistake. Sorted, so the result
+            // does not depend on set order.
+            for key in hints.links.sorted() {
+                guard let (a, b) = pair(key) else { continue }
+                let ra = find(a), rb = find(b)
+                let kept = (apart[ra]?.contains { find($0) == rb } ?? false) || (apart[rb]?.contains { find($0) == ra } ?? false)
+                if !kept { union(a, b) }
             }
         }
-        // The heuristic pass links through this: two components never
-        // join while any member of one is excluded from any member of the
-        // other, whatever the tokens say. A pair-level check was not
-        // enough: a split verdict pulled the von der Leyen visit out of
-        // the Trakia crash group, and the next arrival about both (Radev
-        // cancelling the visit over the crash) bridged the two back.
-        func link(_ a: Int, _ b: Int, _ why: @autoclosure () -> String) {
-            let ra = find(a), rb = find(b)
-            guard ra != rb else { return }
-            if let kept = apart[ra], kept.contains(where: { find($0) == rb }) { return }
+        // The heuristic pass does not union as it goes: every pair it
+        // would link becomes an edge with a strength, and `cluster`
+        // below decides which edges may join what (see there).
+        var edges: [Edge] = []
+        let days = articles.map { $0.published.timeIntervalSince1970 / 86_400 }
+        let digest = articles.map { isDigest($0.title) }
+        // `rule` names the rule that linked the pair, for the grouping
+        // report (`GroupingReport`): short, stable, one per call below.
+        func link(_ a: Int, _ b: Int, _ strength: Double, _ rule: String, _ why: @autoclosure () -> String) {
+            edges.append(Edge(a: a, b: b, strength: strength))
             trace?(articles[a].title, articles[b].title, why())
-            union(a, b)
+            observer?(a, b, strength, rule)
         }
 
         // Inverted index: a pair can only link with shared weight >= 2, i.e.
@@ -809,7 +923,6 @@ enum TopicGrouper {
             for item in tokenSets[i].tokens.union(tokenSets[i].context) { evidence[item, default: []].append(i) }
             for key in tokenSets[i].latin.keys { evidence["~" + key, default: []].append(i) }
         }
-        func frequency(_ item: String) -> Int { evidence[item]?.count ?? 0 }
         // Three shared words link a pair outright, but only when something
         // pins them to one story: a word found in few titles ("Waracle",
         // "iX5", "котка"), a quoted phrase or name, or a shared anchor
@@ -820,9 +933,52 @@ enum TopicGrouper {
         // table's call once it has seen enough (TokenFrequencies); until
         // then it is a count over this inbox, where anything in four
         // titles of nine hundred passes, "борят" included.
-        let specificCeiling = max(3, articles.count / 200)
-        func rare(_ token: String, local: Int) -> Bool {
-            frequencies?.isRare(token) ?? (local <= specificCeiling)
+        // How common a thing is, is asked away from the pair's own days:
+        // a story of fifty articles puts its own name in fifty titles, and
+        // counted over the whole inbox that name looked as common as
+        // "София". Rare is: hardly carried outside the days around the
+        // pair, or (a name that was around before, like a mayor's)
+        // carried several times more often in those days than outside.
+        var carrierDays: [String: [Double]] = [:]
+        for (item, list) in evidence { carrierDays[item] = list.map { days[$0] }.sorted() }
+        var anchorCarriers: [String: [Double]] = [:]
+        for (i, set) in tokenSets.enumerated() {
+            for anchor in set.anchors where carrierDays[anchor] == nil { anchorCarriers[anchor, default: []].append(days[i]) }
+        }
+        for (anchor, list) in anchorCarriers { carrierDays[anchor] = list.sorted() }
+        let sortedDays = days.sorted()
+        func countBetween(_ list: [Double], _ lo: Double, _ hi: Double) -> Int {
+            func lowerBound(_ value: Double, strict: Bool) -> Int {
+                var l = 0, r = list.count
+                while l < r {
+                    let m = (l + r) / 2
+                    if list[m] < value || (strict && list[m] == value) { l = m + 1 } else { r = m }
+                }
+                return l
+            }
+            return lowerBound(hi, strict: true) - lowerBound(lo, strict: false)
+        }
+        func rare(_ token: String, _ i: Int, _ j: Int) -> Bool {
+            let lo = min(days[i], days[j]) - nearDays, hi = max(days[i], days[j]) + nearDays
+            let carriers = carrierDays[token] ?? []
+            let inside = countBetween(carriers, lo, hi), outside = carriers.count - inside
+            let around = countBetween(sortedDays, lo, hi), elsewhere = sortedDays.count - around
+            let bursting = inside >= 6 && elsewhere > 0 && Double(outside) * Double(around) * 5 <= Double(inside) * Double(elsewhere)
+            if let longRun = frequencies?.isRare(token) { return longRun || bursting }
+            // With too few titles from other days to compare against (a
+            // young inbox, or all of it from one morning) the count over
+            // the whole inbox stands, as it did before.
+            if elsewhere < 300 { return carriers.count <= max(3, sortedDays.count / 300) }
+            return outside <= max(3, elsewhere / 300) || bursting
+        }
+        func storyName(_ token: String, _ i: Int, _ j: Int) -> Bool {
+            let lo = min(days[i], days[j]) - nearDays, hi = max(days[i], days[j]) + nearDays
+            let carriers = carrierDays[token] ?? []
+            let inside = countBetween(carriers, lo, hi), outside = carriers.count - inside
+            let around = countBetween(sortedDays, lo, hi), elsewhere = sortedDays.count - around
+            guard elsewhere >= 300 else { return false }
+            return inside >= storyNameCarriers && outside * 5 <= inside
+                && Double(outside) * Double(around) * 5 <= Double(inside) * Double(elsewhere)
         }
         var sharedCount: [Int: Int] = [:]
         var quotedHit = Set<Int>()
@@ -878,7 +1034,7 @@ enum TopicGrouper {
                 for (keyA, tokenA) in ti.latin where !shared.contains(tokenA) && !contextShared.contains(tokenA) {
                     for (keyB, tokenB) in tj.latin where !shared.contains(tokenB) && !contextShared.contains(tokenB) && tokenA != tokenB {
                         if keyA == keyB || similarLatin(keyA, keyB) {
-                            scriptNames.append((tokenA, rare(tokenA, local: frequency(tokenA)) && rare(tokenB, local: frequency(tokenB))))
+                            scriptNames.append((tokenA, rare(tokenA, i, j) && rare(tokenB, i, j)))
                             break
                         }
                     }
@@ -894,7 +1050,7 @@ enum TopicGrouper {
                 // (condolences from „Да, България“ met Mirchev's vote).
                 func strong(_ token: String) -> Bool {
                     ti.amounts.contains(token) || tj.amounts.contains(token) || quoted.contains(token)
-                        || (contextNames.contains(token) && rare(token, local: frequency(token)))
+                        || (contextNames.contains(token) && rare(token, i, j))
                 }
                 let strongCount = shared.filter(strong).count + min(1, contextShared.filter(strong).count)
                     + scriptNames.filter(\.rare).count
@@ -902,12 +1058,20 @@ enum TopicGrouper {
                 // a summary it is one strong thing among others (Škoda's
                 // 1.8 million cars sold met a city's €1,8 million in damages).
                 let sharedAmount = shared.contains { ti.amounts.contains($0) }
+                // Time: nearly every same-story pair is under two days
+                // apart. Past that a link needs something that names the
+                // story, and past a week nothing but a rare full name.
+                let gap = abs(days[i] - days[j])
+                if gap > farDays { continue }
                 if strongCount >= 2 || sharedAmount {
-                    link(i, j, "strong \(shared.union(contextShared).sorted()) scripts \(scriptNames.map(\.token))")
-                    continue
+                    if gap <= midDays {
+                        link(i, j, 4, "strong tokens", "strong \(shared.union(contextShared).sorted()) scripts \(scriptNames.map(\.token))")
+                        continue
+                    }
                 }
                 // One shared word or name is never the same story — it takes
                 // at least two shared things (or one quoted phrase) to link.
+                // (The one exception, a running story's name, is below.)
                 guard sharedWeight >= 2 else { continue }
                 // A phrase quoted in one title and written plainly in the
                 // other ("дело шамар" / „дело шамар“) is the same phrase:
@@ -917,9 +1081,9 @@ enum TopicGrouper {
                     + plainMatches(of: tokenSets[j].quoted, in: tokenSets[i], except: shared)
                 sharedWeight += 2 * plainPhrases
                 let specific = shared.contains {
-                    quoted.contains($0) || names.contains($0) || rare($0, local: postings[$0]?.count ?? 0)
+                    quoted.contains($0) || names.contains($0) || rare($0, i, j)
                 } || plainPhrases > 0
-                    || tokenSets[i].anchors.intersection(tokenSets[j].anchors).contains { rare($0, local: 0) }
+                    || tokenSets[i].anchors.intersection(tokenSets[j].anchors).contains { rare($0, i, j) }
                 // A shared full name plus one more shared word is the same
                 // story: "Пресли Гербер" + "смъртта" across two obituaries
                 // whose wording otherwise differs too much for Jaccard.
@@ -927,20 +1091,88 @@ enum TopicGrouper {
                 // "Лига Европа" names a tournament every match report
                 // carries, and would gather a whole rubric into one group.
                 let sharedName = shared.contains {
-                    names.contains($0) && rare($0, local: postings[$0]?.count ?? 0)
+                    names.contains($0) && rare($0, i, j)
                 }
-                if jaccard >= jaccardThreshold || (sharedWeight >= 3 && specific) || sharedName {
-                    link(i, j, "tokens \(shared.sorted()) jaccard \((jaccard * 100).rounded() / 100) weight \(sharedWeight) specific \(specific) name \(sharedName)")
+                // A name alone is a person or a place, not a story (a drone
+                // attack on Saint Petersburg met a hotel of that name, the
+                // quote marks counting the one phrase twice): something
+                // outside the name has to be shared with it.
+                let nameParts = Set(shared.filter { names.contains($0) || quoted.contains($0) }
+                    .flatMap { $0.split(separator: " ").map(String.init) })
+                let beyondName = shared.contains { !names.contains($0) && !quoted.contains($0) && !nameParts.contains($0) }
+                    || shared.filter({ names.contains($0) || quoted.contains($0) }).count >= 2 || plainPhrases > 0
+                let named = sharedName && beyondName
+                let pinned = shared.contains { quoted.contains($0) || names.contains($0) } || plainPhrases > 0
+                // Three shared words are a story only when one of them is
+                // somebody or something: "акция", "полицията" and
+                // "фалшиви" tied a raid on fake perfumes to one on fake
+                // disability rulings, "съдът остави в ареста" every
+                // custody hearing of the week to the next.
+                let someone = pinned || shared.contains { ti.proper.contains($0) || tj.proper.contains($0) }
+                let why = "tokens \(shared.sorted()) jaccard \((jaccard * 100).rounded() / 100) weight \(sharedWeight) specific \(specific) name \(named) gap \((gap * 10).rounded() / 10)d"
+                if gap <= nearDays {
+                    if named || (sharedWeight >= 3 && specific && beyondName && someone) {
+                        link(i, j, 3 + jaccard, named ? "name and more" : "three shared words", why)
+                        continue
+                    }
+                    if jaccard >= jaccardThreshold, shared.count >= 3 || (shared.count >= 2 && someone) {
+                        link(i, j, 2 + jaccard, "similar titles", why)
+                        continue
+                    }
+                } else if gap <= midDays {
+                    if named || (sharedWeight >= 3 && specific && pinned && beyondName) || (jaccard >= jaccardThreshold && specific && someone && shared.count >= 3) {
+                        link(i, j, 2 + jaccard, "within a week", why)
+                    }
+                    continue
+                } else {
+                    if named, sharedWeight >= 3 { link(i, j, 1 + jaccard, "within three weeks", why) }
                     continue
                 }
                 // Embedding link: loose semantic similarity backs up the
                 // shared tokens to catch paraphrased headlines.
                 if let va = vectors[i], let vb = vectors[j],
                    cosineDistance(va, vb) <= distanceThreshold {
-                    link(i, j, "embedding \(shared.sorted())")
+                    link(i, j, 1, "embedding", "embedding \(shared.sorted())")
                 }
             }
         }
+
+        // The name of a story that is running right now links on its own.
+        // "Марсилия" was in thirty titles in two days and in none before:
+        // whatever else those titles say, they are that story. It has to
+        // be written as a name, and nearly all of its carriers have to be
+        // from these days (`storyName`). Each carrier is tied to the few
+        // that follow it in time, weakly, so these links are the last to
+        // be used and a group still needs two of them to take in another.
+        var linked: [Int: Set<Int>] = [:]
+        for edge in edges {
+            linked[edge.a, default: []].insert(edge.b)
+            linked[edge.b, default: []].insert(edge.a)
+        }
+        for (token, list) in postings.sorted(by: { $0.key < $1.key }) where list.count >= storyNameCarriers {
+            // Written as a name nearly every time: "Кос" in "де Кос"
+            // shares its stem with "коса", and a first name ("Кейт") or a
+            // platform ("PS5") is in many titles that have nothing to do
+            // with each other, so half the carriers must already be
+            // linked to another carrier by the ordinary rules.
+            let isName = token.contains(" ")
+                ? list.contains { tokenSets[$0].names.contains(token) || tokenSets[$0].quoted.contains(token) }
+                : list.filter { tokenSets[$0].proper.contains(token) }.count * 5 >= list.count * 4
+            guard isName, !token.hasPrefix("#") else { continue }
+            let ordered = list.filter { !digest[$0] }.sorted { days[$0] != days[$1] ? days[$0] < days[$1] : $0 < $1 }
+            let carriers = Set(ordered)
+            guard ordered.filter({ !(linked[$0]?.isDisjoint(with: carriers) ?? true) }).count * 2 >= ordered.count else { continue }
+            for (k, a) in ordered.enumerated() {
+                for b in ordered[(k + 1)...].prefix(3) where days[b] - days[a] <= nearDays && storyName(token, a, b) {
+                    link(a, b, 0.5, "story name", "story name \(token)")
+                }
+            }
+        }
+
+        cluster(edges, count: articles.count, digest: digest, find: find, union: union,
+                excluded: { ra, rb in
+                    (apart[ra]?.contains { find($0) == rb } ?? false) || (apart[rb]?.contains { find($0) == ra } ?? false)
+                })
 
         var clusters: [Int: [Int]] = [:]
         for i in articles.indices {
@@ -956,9 +1188,18 @@ enum TopicGrouper {
             // A group the assist formed or joined wears the headline it
             // wrote (the one most of its members carry); members linked by
             // the heuristics alone keep the token-derived label.
-            let headline = hints.headline(for: members.map(\.id))
-                ?? headline(for: indices.map { tokenSets[$0] },
-                            titles: indices.map { articles[$0].title })
+            let ids = members.map(\.id)
+            let own = headline(for: indices.map { tokenSets[$0] }, titles: indices.map { articles[$0].title })
+            // An assist label has to name something in the group
+            // (`labelFits`): one written for another story comes along
+            // by adoption (two election-day reports wore the name of a
+            // motorway crash).
+            let texts = indices.flatMap { [articles[$0].title, articles[$0].summary ?? ""] }
+            func fitting(_ label: String?) -> String? {
+                guard let label, labelFits(label, texts: texts) else { return nil }
+                return label
+            }
+            let headline = fitting(hints.headline(for: ids)) ?? own ?? fitting(hints.headline(for: ids, plurality: true)) ?? "Related stories"
             return TopicGroup(
                 id: members.map(\.id).sorted().joined(separator: "|"),
                 headline: headline,
@@ -967,6 +1208,125 @@ enum TopicGrouper {
         }
         groups.sort { $0.newest > $1.newest }
         return groups
+    }
+
+    /// Whether a label written by the assist shares a word with what it
+    /// labels: any word of four letters or more (or an acronym) that some
+    /// title or summary has too, compared on the first five letters so
+    /// that inflection does not matter. Deliberately loose, a label is
+    /// a paraphrase („Новият състав на ВСС“ over "Висш съдебен съвет");
+    /// it only has to tell a foreign label from the group's own.
+    static func labelFits(_ label: String, texts: [String]) -> Bool {
+        func stems(_ text: String) -> Set<String> {
+            Set(text.split { !$0.isLetter && !$0.isNumber }.compactMap { word in
+                let acronym = word.count >= 2 && word.allSatisfy { $0.isUppercase || $0.isNumber }
+                guard word.count >= 4 || acronym else { return nil }
+                return String(word.lowercased().prefix(5))
+            })
+        }
+        let wanted = stems(label)
+        return texts.contains { !stems($0).isDisjoint(with: wanted) }
+    }
+
+    /// A pair the heuristics would link, and how sure they are of it.
+    private struct Edge {
+        var a: Int
+        var b: Int
+        var strength: Double
+    }
+
+    /// Links closer than this many days apart follow the ordinary rules.
+    private static let nearDays = 2.0
+    /// Up to here a link needs a name or phrase that pins the story.
+    private static let midDays = 7.0
+    /// Past this nothing links: a story that went quiet for three weeks
+    /// and came back is a new group.
+    private static let farDays = 21.0
+
+    /// A name has to be in this many titles within a few days to count
+    /// as a running story's name.
+    private static let storyNameCarriers = 12
+
+    /// How many members of a group of `size` must each have a link into
+    /// the other group before the two may join.
+    private static func witnesses(_ size: Int) -> Int {
+        size < 4 ? 1 : 2
+    }
+
+    /// A headline that lists several stories ("Бизнес закуска: 🥐 A; B;
+    /// C", "Три минути: A. B"): parts divided by semicolons, or a rubric
+    /// followed by more than one sentence. It shares a name with each of
+    /// its stories and used to weld them into one group.
+    static func isDigest(_ title: String) -> Bool {
+        let parts = title.split(separator: ";").filter { words(in: $0).count >= 2 }
+        if parts.count >= 2 { return true }
+        guard let body = rubricBodyStart(title) else { return false }
+        var sentences = 0
+        var current = 0
+        let scalars = Array(title[body...])
+        for (i, ch) in scalars.enumerated() {
+            if ch.isLetter || ch.isNumber { current += 1 }
+            let ends = (ch == "." || ch == "?" || ch == "!") && (i + 1 == scalars.count || scalars[i + 1] == " ")
+            if ends || i + 1 == scalars.count {
+                if current >= 8 { sentences += 1 }
+                current = 0
+            }
+        }
+        return sentences >= 2
+    }
+
+    /// Turns the pair links into groups. Plain union-find made every
+    /// link a merge, so one stray pair fused two stories: a digest naming
+    /// both the Varna mayor and Nvidia joined fifty articles to fifteen.
+    /// Here the strongest links go first, a lone article joins whatever
+    /// it links to, and two groups that both have three or more members
+    /// join only when enough members on each side (`witnesses`) have a
+    /// link across. A digest never counts as a witness and never starts
+    /// a group: at the end it is attached, alone, to the group of its
+    /// strongest link.
+    private static func cluster(_ edges: [Edge], count: Int, digest: [Bool], find: (Int) -> Int,
+                                union: (Int, Int) -> Void, excluded: (Int, Int) -> Bool) {
+        let ordered = edges.sorted {
+            $0.strength != $1.strength ? $0.strength > $1.strength : ($0.a != $1.a ? $0.a < $1.a : $0.b < $1.b)
+        }
+        var adjacent: [Int: Set<Int>] = [:]
+        for edge in ordered where !digest[edge.a] && !digest[edge.b] {
+            adjacent[edge.a, default: []].insert(edge.b)
+            adjacent[edge.b, default: []].insert(edge.a)
+        }
+        var members: [Int: [Int]] = [:]
+        for i in 0..<count { members[find(i), default: []].append(i) }
+        func mayJoin(_ ra: Int, _ rb: Int) -> Bool {
+            guard let a = members[ra], let b = members[rb], !excluded(ra, rb) else { return false }
+            if a.count < 4 || b.count < 4 { return true }
+            let inB = Set(b), inA = Set(a)
+            let fromA = a.filter { !(adjacent[$0]?.isDisjoint(with: inB) ?? true) }.count
+            let fromB = b.filter { !(adjacent[$0]?.isDisjoint(with: inA) ?? true) }.count
+            return fromA >= witnesses(a.count) && fromB >= witnesses(b.count)
+        }
+        func join(_ ra: Int, _ rb: Int) {
+            let all = (members.removeValue(forKey: ra) ?? []) + (members.removeValue(forKey: rb) ?? [])
+            union(ra, rb)
+            members[find(ra)] = all
+        }
+        // A refused pair is looked at again once the groups have grown:
+        // a later link can be the second witness an earlier one lacked.
+        var changed = true
+        while changed {
+            changed = false
+            for edge in ordered where !digest[edge.a] && !digest[edge.b] {
+                let ra = find(edge.a), rb = find(edge.b)
+                if ra != rb, mayJoin(ra, rb) {
+                    join(ra, rb)
+                    changed = true
+                }
+            }
+        }
+        for edge in ordered where digest[edge.a] != digest[edge.b] {
+            let (leaf, other) = digest[edge.a] ? (edge.a, edge.b) : (edge.b, edge.a)
+            let rl = find(leaf), ro = find(other)
+            if rl != ro, members[rl]?.count == 1, !excluded(rl, ro) { join(rl, ro) }
+        }
     }
 
     private static func singleton(_ article: Article) -> TopicGroup {
@@ -1016,7 +1376,7 @@ enum TopicGrouper {
         }.count
     }
 
-    private static func headline(for tokenSets: [TitleTokens], titles: [String]) -> String {
+    private static func headline(for tokenSets: [TitleTokens], titles: [String]) -> String? {
         var counts: [String: Int] = [:]
         var quotedTokens = Set<String>()
         for set in tokenSets { quotedTokens.formUnion(set.quoted) }
@@ -1030,18 +1390,24 @@ enum TopicGrouper {
             }
         }
         let majority = (tokenSets.count + 1) / 2
-        let candidates = counts.filter { $0.value > majority || $0.value == tokenSets.count }
+        var candidates = counts.filter { $0.value > majority || $0.value == tokenSets.count }
+        // A big story is told from many sides and may have no word most
+        // of its titles share: a third of them is a label too.
+        if candidates.isEmpty, tokenSets.count >= 6 {
+            candidates = counts.filter { $0.value * 3 >= tokenSets.count }
+        }
+        let ranked = candidates
             .sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
             .map(\.key)
         // A common phrase makes its component words redundant: without this
         // a name group would label itself "South Korea · Korea · South".
-        let phrases = candidates.filter { $0.contains(" ") }
-        let common = candidates.filter { token in
+        let phrases = ranked.filter { $0.contains(" ") }
+        let common = ranked.filter { token in
             token.contains(" ") || !phrases.contains { phrase in
                 phrase.split(separator: " ").contains(Substring(token))
             }
         }
-        guard !common.isEmpty else { return "Related stories" }
+        guard !common.isEmpty else { return nil }
 
         struct Pick {
             var token: String

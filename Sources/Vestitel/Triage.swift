@@ -105,11 +105,9 @@ extension AppStore {
         case (.clear, .article(let id, _)):
             guard let article = articles.first(where: { $0.id == id }) else { return false }
             clear(article)
-            triageUndo.append([id])
         case (.clear, .header(let groupID, _)):
             guard let group = groups.first(where: { $0.id == groupID }) else { return false }
             clearGroup(group)
-            triageUndo.append(group.articles.map(\.id))
         case (.open, .article(let id, _)):
             guard let article = articles.first(where: { $0.id == id }) else { return false }
             open(article)
@@ -135,16 +133,16 @@ extension AppStore {
         }
 
         // cleared: the cursor moves on to what took the item's place
-        if triageUndo.count > 50 { triageUndo.removeFirst(triageUndo.count - 50) }
         let after = TriageItem.items(groups: visibleGroupedInbox, collapsed: collapsedGroupIDs)
         inboxCursor = TriageItem.successor(of: index, in: items, now: after)
         return true
     }
 
-    /// Returns the last keyboard clear (a row or a whole block) to the
+    /// Returns the last clear (a row, a block, everything shown) to the
     /// inbox, one save for the lot, and puts the cursor back on it.
     private func undoTriageClear() -> Bool {
         guard let batch = triageUndo.popLast() else { return false }
+        if triageUndo.isEmpty { undoOffered = false }
         let ids = Set(batch)
         let now = Date()
         var restored = false

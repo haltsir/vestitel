@@ -55,15 +55,22 @@ struct TokenFrequenciesTests {
     }
 
     /// The pair that started this: three injured on Trakia and an ailing
-    /// metropolitan share only the casualty report's stock words. With no
-    /// table (or a young one) the inbox-local count calls them rare and
-    /// links the pair; a table that has seen them daily does not.
+    /// metropolitan share only the casualty report's stock words. Since
+    /// the grouper asks for a name among three shared words they no longer
+    /// link at all; with a place in both, the inbox-local count (no table,
+    /// or a young one) calls the words rare and links the pair, and a
+    /// table that has seen them daily does not.
     @Test @MainActor func longRunFrequenciesOverruleTheInboxLocalCount() {
-        let a = article("Трима от пострадалите на магистралата остават в тежко положение, лекарите продължават")
-        let b = article("Ловчанският митрополит е в критично положение, лекарите продължават усилията", minutesAgo: 5)
         let c = article("Левски победи ЦСКА", minutesAgo: 9)
+        let nameless = [
+            article("Трима от пострадалите на магистралата остават в тежко положение, лекарите продължават"),
+            article("Ловчанският митрополит е в критично положение, лекарите продължават усилията", minutesAgo: 5),
+        ]
+        #expect(TopicGrouper.group(nameless + [c], sensitivity: 0.5).count == 3)
+        let a = article("Трима от пострадалите край Ловеч остават в тежко положение, лекарите продължават")
+        let b = article("Митрополитът в Ловеч е в критично положение, лекарите продължават усилията", minutesAgo: 5)
         let tokens = TopicGrouper.tokens(a.title).recorded.intersection(TopicGrouper.tokens(b.title).recorded)
-        #expect(tokens == ["положени", "лекар", "продължават", "положени лекар", "лекар продължават"])
+        #expect(tokens == ["ловеч", "положени", "лекар", "продължават", "положени лекар", "лекар продължават"])
         #expect(TopicGrouper.group([a, b, c], sensitivity: 0.5).count == 2)
         let young = TokenFrequencies()
         #expect(TopicGrouper.group([a, b, c], sensitivity: 0.5, frequencies: young).count == 2)

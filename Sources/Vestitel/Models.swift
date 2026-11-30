@@ -267,6 +267,18 @@ struct AppSettings: Codable, Equatable {
     /// like the key: a Mac without a key would otherwise show the toggle on
     /// and do nothing.
     var aiGroupingEnabled: Bool = false
+    /// Sync directly with paired devices on the same network (PeerSync.swift):
+    /// this Mac listens, advertises itself through Bonjour and exchanges
+    /// its sync document with the devices it was paired with. Per-machine.
+    var peerSyncEnabled: Bool = false
+    /// Let paired devices reach this Mac from other networks: ask the router
+    /// to forward the listener's port and announce the outside address to
+    /// paired devices (PortMapper.swift). Per-machine, off by default: it
+    /// puts the listener on the internet.
+    var peerOutsideAccess: Bool = false
+    /// "host" or "host:port" to announce instead of what the router reports
+    /// (a dynamic-DNS name, a fixed address, a port forwarded by hand).
+    var peerOutsideAddress: String = ""
 
     init() {}
 
@@ -294,6 +306,9 @@ struct AppSettings: Codable, Equatable {
         mutedSections = try c.decodeIfPresent([String].self, forKey: .mutedSections) ?? []
         smartInboxes = try c.decodeIfPresent([SmartInbox].self, forKey: .smartInboxes) ?? []
         aiGroupingEnabled = try c.decodeIfPresent(Bool.self, forKey: .aiGroupingEnabled) ?? false
+        peerSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .peerSyncEnabled) ?? false
+        peerOutsideAccess = try c.decodeIfPresent(Bool.self, forKey: .peerOutsideAccess) ?? false
+        peerOutsideAddress = try c.decodeIfPresent(String.self, forKey: .peerOutsideAddress) ?? ""
     }
 
     static let readClearInterval: TimeInterval = 15 * 60       // 15 minutes

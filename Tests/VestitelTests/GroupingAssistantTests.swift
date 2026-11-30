@@ -134,8 +134,12 @@ struct GroupingAssistantTests {
         #expect(verdict.hints.links == [GroupingHints.key("b1", "s1")])
         #expect(verdict.hints.headlines == ["b1": "Бюджет 2027 приет", "b2": "Бюджет 2027 приет", "s1": "Бюджет 2027 приет", "s2": "Бюджет 2027 приет"])
         #expect(verdict.merges == 1)
-        // the subjects as sent, plus what the split kept
-        #expect(verdict.reviewed == [["m1", "m2", "m3"], ["b1", "b2"], ["m2", "m3"]])
+        // the same merge when an earlier split holds b2 and s1 apart: ignored
+        let held = try GroupingAssistant.parseReview(response(answer: answer), subjects: subjects, context: context,
+                                                     apart: [GroupingHints.key("b2", "s1")])
+        #expect(held.merges == 0 && held.hints.links.isEmpty && held.hints.headlines.isEmpty)
+        // the subjects as sent, what the split kept, and what the review merged itself
+        #expect(verdict.reviewed == [["m1", "m2", "m3"], ["b1", "b2"], ["m2", "m3"], ["b1", "b2", "s1", "s2"]])
     }
 
     /// The real case: the headline was about A3 but the number next to it
@@ -198,6 +202,20 @@ struct GroupingAssistantTests {
 
     /// The real case: the Anthropic IPO under a Latin and a Cyrillic name.
     /// Claude joined them and echoed the group's wording for the article.
+    @Test func logTellsWhichModelJoinedTwoArticles() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("assist-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let answer = """
+        {"assignments":[{"article":1,"articleTitle":"Депутатите гласуваха бюджета","group":1,"groupTitle":"Парламентът прие бюджета","headline":"Бюджет 2027"}],"newGroups":[]}
+        """
+        let prompt = GroupingAssistant.prompt(stories: stories, arrivals: arrivals)
+        AssistLog.append(AssistLog.line(at: Date(), pass: "assign", model: GroupingAssistant.model, status: 200, prompt: prompt,
+                                        response: response(answer: answer), outcome: [:]), to: url)
+        #expect(AssistLog.origin(of: "Депутатите гласуваха бюджета", "Парламентът прие бюджета", in: url)?.model == GroupingAssistant.model)
+        // both titles are in the prompt, but no verdict names this pair
+        #expect(AssistLog.origin(of: "Депутатите гласуваха бюджета", "Левски победи ЦСКА с 2:1", in: url) == nil)
+    }
+
     @Test func droppedVerdictNamesItsArticleForARetry() throws {
         let answer = """
         {"assignments":[{"article":1,"articleTitle":"Парламентът прие бюджета","group":1,"groupTitle":"Парламентът прие бюджета","headline":"Бюджет 2027 приет"}],
@@ -260,6 +278,28 @@ struct GroupingAssistantTests {
         #expect(none.hints.isEmpty && none.splits == 0)
     }
 
+    @Test func membersASplitDoesNotListStayTogether() throws {
+        let subject = GroupingAssistant.Story(ids: ["k1", "k2", "k3", "k4", "k5"], headline: "x",
+                                              members: [("Mayor removed", "A"), ("Bomb threat at city hall", "B"), ("Court keeps mayor", "C"), ("City hall evacuated", "D"), ("Protest for the mayor", "E")])
+        // only the story to pull out is named; the other three are the group's own
+        let answer = """
+        {"splits":[{"group":1,"groupTitle":"Mayor removed","stories":[[{"member":2,"memberTitle":"Bomb threat"},{"member":4,"memberTitle":"City hall evacuated"}]]}],"merges":[]}
+        """
+        let verdict = try GroupingAssistant.parseReview(response(answer: answer), subjects: [subject], context: [])
+        let k = GroupingHints.key
+        #expect(verdict.hints.exclusions == [k("k1", "k2"), k("k1", "k4"), k("k3", "k2"), k("k3", "k4"), k("k5", "k2"), k("k5", "k4")])
+        #expect(verdict.reviewed == [["k1", "k2", "k3", "k4", "k5"], ["k2", "k4"], ["k1", "k3", "k5"]])
+        // the larger story, the unlisted one, keeps the label
+        #expect(verdict.hints.unlabelled == ["k2", "k4"])
+
+        // a pair that is two stories: one member named as a story of one
+        let pair = GroupingAssistant.Story(ids: ["p1", "p2"], headline: "x", members: [("Wild turkey on a motorway", "A"), ("Vance serves turkey", "B")])
+        let apart = """
+        {"splits":[{"group":1,"groupTitle":"Wild turkey","stories":[[{"member":1,"memberTitle":"Wild turkey"}],[{"member":2,"memberTitle":"Vance serves"}]]}],"merges":[]}
+        """
+        #expect(try GroupingAssistant.parseReview(response(answer: apart), subjects: [pair], context: []).hints.exclusions == [k("p1", "p2")])
+    }
+
     @Test func joiningALabelledStoryKeepsItsLabel() throws {
         var labelled = stories
         labelled[0].label = "Бюджет 2027"
@@ -268,6 +308,15 @@ struct GroupingAssistantTests {
         """
         let verdict = try GroupingAssistant.parse(response(answer: answer), stories: labelled, arrivals: arrivals)
         #expect(verdict.hints.headlines == ["s1": "Бюджет 2027", "s2": "Бюджет 2027", "a1": "Бюджет 2027"])
+    }
+
+    @Test func labelHasToNameSomethingInTheGroup() {
+        // a paraphrase fits: an acronym in the summary, an inflected word
+        #expect(TopicGrouper.labelFits("Новият състав на ВСС", texts: ["Кой кой е в новия Висш съдебен съвет?", "ВСС се събра"]))
+        #expect(TopicGrouper.labelFits("Спорно назначение в Медицински надзор", texts: ["Пловдивски медик оглави „Медицински надзор“"]))
+        // the name of a motorway crash, left on two election-day reports
+        #expect(!TopicGrouper.labelFits("Верижната катастрофа на Тракия",
+                                        texts: ["МВР е получило 461 сигнала за изборни нарушения, 10 души са задържани", ""]))
     }
 
     @Test @MainActor func exclusionsHoldBetweenComponentsNotJustPairs() {
@@ -286,6 +335,22 @@ struct GroupingAssistantTests {
         // an assist link on the excluded pair itself still wins (newest verdict)
         hints.link(GroupingHints.key("z1", "z3"))
         #expect(TopicGrouper.group([a, b, c], sensitivity: 0.5, hints: hints).count == 1)
+    }
+
+    @Test @MainActor func joinDoesNotFuseWhatASplitPulledApart() {
+        // two stories of two, every cross pair excluded but one, which a
+        // later merge linked again: the split still holds
+        let articles = [
+            article("a1", "Консерваторите печелят изборите в Испания", minutesAgo: 10),
+            article("a2", "Десните спечелиха вота, Санчес призна загубата", minutesAgo: 20),
+            article("b1", "Кой ще строи завод за барут край Димитровград", minutesAgo: 30),
+            article("b2", "Турска компания стои зад проекта за барутния завод", minutesAgo: 40),
+        ]
+        let k = GroupingHints.key
+        let hints = GroupingHints(links: [k("a1", "a2"), k("b1", "b2"), k("a1", "b1")],
+                                  exclusions: [k("a1", "b2"), k("a2", "b1"), k("a2", "b2")])
+        let groups = TopicGrouper.group(articles, sensitivity: 0.5, hints: hints)
+        #expect(groups.map { Set($0.articles.map(\.id)) }.sorted { $0.sorted().lexicographicallyPrecedes($1.sorted()) } == [["a1", "a2"], ["b1", "b2"]])
     }
 
     @Test func linkAndExclusionForOnePairCannotCoexist() {
