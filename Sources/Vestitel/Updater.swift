@@ -41,6 +41,39 @@ enum Updater {
     static func sameVersion(_ a: String, _ b: String) -> Bool {
         !isNewer(a, than: b) && !isNewer(b, than: a)
     }
+
+    /// The helper that swaps the bundle once the app has exited. The old
+    /// bundle is removed only after the new one is fully copied next to
+    /// it, and nothing is touched when the staged copy is missing (a temp
+    /// dir cleaned in the meantime): whatever goes wrong, an app is left
+    /// at `appPath` to relaunch. A lock named after the exiting pid lets
+    /// one helper per update through; a second one leaves without touching
+    /// anything (mkdir is atomic, and a lock left behind by a killed helper
+    /// can't block the next update, which comes from another pid).
+    static func swapScript(pid: Int32, appPath: String, staged: String, relaunch: String) -> String {
+        let stagingDir = (staged as NSString).deletingLastPathComponent
+        let lock = (NSTemporaryDirectory() as NSString).appendingPathComponent("vestitel-swap-\(pid).lock")
+        return """
+        #!/bin/sh
+        mkdir "\(lock)" 2>/dev/null || exit 0
+        while /bin/kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+        if [ -d "\(staged)" ]; then
+            rm -rf "\(appPath).new" "\(appPath).old"
+            if /usr/bin/ditto "\(staged)" "\(appPath).new"; then
+                if [ -e "\(appPath)" ]; then mv "\(appPath)" "\(appPath).old"; fi
+                if mv "\(appPath).new" "\(appPath)"; then
+                    rm -rf "\(appPath).old" "\(stagingDir)"
+                elif [ -e "\(appPath).old" ]; then
+                    mv "\(appPath).old" "\(appPath)"
+                fi
+            fi
+            rm -rf "\(appPath).new"
+        fi
+        rmdir "\(lock)" 2>/dev/null
+        \(relaunch)
+
+        """
+    }
 }
 
 extension AppStore {
@@ -173,6 +206,10 @@ extension AppStore {
         if !force {
             guard !popoverOpen else { return }
         }
+        // One helper per process. Quitting closes the popover, which calls
+        // back in here while the staged copy still exists; a second helper
+        // would delete the bundle the first one had just installed.
+        guard !updateInstallStarted else { return }
         let appPath = Bundle.main.bundleURL.path
         let pid = ProcessInfo.processInfo.processIdentifier
         // A test instance must come back as a test instance: relaunch the
@@ -188,14 +225,7 @@ extension AppStore {
         } else {
             relaunch = "/usr/bin/open \"\(appPath)\""
         }
-        let script = """
-        #!/bin/sh
-        while /bin/kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-        rm -rf "\(appPath)"
-        /usr/bin/ditto "\(staged)" "\(appPath)"
-        rm -rf "\((staged as NSString).deletingLastPathComponent)"
-        \(relaunch)
-        """
+        let script = Updater.swapScript(pid: pid, appPath: appPath, staged: staged, relaunch: relaunch)
         let scriptFile = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("vestitel-swap.sh")
         do {
@@ -208,6 +238,7 @@ extension AppStore {
             updateStatus = "Couldn't install the update."
             return
         }
+        updateInstallStarted = true
         NSApp.terminate(nil)
     }
 

@@ -225,6 +225,8 @@ final class AppStore: ObservableObject {
     /// the temp dir may not survive a restart, and the next check re-stages).
     @Published var stagedUpdatePath: String? = nil
     var stagedUpdateVersion: String? = nil
+    /// Set once the swap helper is running; see installStagedUpdateIfIdle.
+    var updateInstallStarted = false
     var updaterTask: Task<Void, Never>? = nil
 
     private var sweepTimer: Timer?
