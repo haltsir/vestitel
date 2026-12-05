@@ -615,7 +615,7 @@ final class AppStore: ObservableObject {
 
     var groupedInbox: [TopicGroup] {
         let inbox = self.inbox
-        if settings.groupBySource { return Self.sourceGroups(inbox, labels: sectionLabels) }
+        if settings.groupBySource { return stableSourceGroups(inbox) }
         guard settings.groupingEnabled else {
             return inbox.map { TopicGroup(id: $0.id, headline: nil, articles: [$0]) }
         }
@@ -645,6 +645,12 @@ final class AppStore: ObservableObject {
             // regroup that one group's survivors, keep every other as is.
             // A full regrouping of a large inbox costs hundreds of ms,
             // which is what made clearing one row feel slow.
+            // The order is kept too: a group whose newest article was
+            // cleared stays where it is (and what it splits into takes its
+            // place) instead of dropping down the list under the reader,
+            // who is going through that group. Newest-first order comes
+            // back with the next full regrouping, which only arrivals or a
+            // new verdict cause, and those wait while the Inbox is open.
             structure = []
             for entry in cache.structure {
                 let survivors = entry.ids.filter { ids.contains($0) }
@@ -659,7 +665,6 @@ final class AppStore: ObservableObject {
                     structure.append((nil, [only]))
                 }
             }
-            structure.sort { newest($0.ids) > newest($1.ids) }
             groupCache = (key, sensitivity, hintsKey, ids, structure)
             groupingProvisional = false
         } else {
@@ -675,15 +680,27 @@ final class AppStore: ObservableObject {
                 structure = cached.structure
             } else {
                 var placed = Set<String>()
-                structure = []
+                var kept: [(headline: String?, ids: [String])] = []
                 for entry in groupCache?.structure ?? [] {
                     let survivors = entry.ids.filter { ids.contains($0) }
                     guard !survivors.isEmpty else { continue }
                     placed.formUnion(survivors)
-                    structure.append((survivors.count > 1 ? entry.headline : nil, survivors))
+                    kept.append((survivors.count > 1 ? entry.headline : nil, survivors))
                 }
-                for article in inbox where !placed.contains(article.id) { structure.append((nil, [article.id])) }
-                structure.sort { newest($0.ids) > newest($1.ids) }
+                // The groups keep the order they had (see above); the
+                // arrivals, newest first like the inbox, are merged in by
+                // date without moving any of them.
+                var arrivals = inbox.filter { !placed.contains($0.id) }[...]
+                structure = []
+                for entry in kept {
+                    let date = newest(entry.ids)
+                    while let arrival = arrivals.first, arrival.published > date {
+                        structure.append((nil, [arrival.id]))
+                        arrivals.removeFirst()
+                    }
+                    structure.append(entry)
+                }
+                for arrival in arrivals { structure.append((nil, [arrival.id])) }
                 provisionalCache = (key, structure)
             }
         }
@@ -759,6 +776,50 @@ final class AppStore: ObservableObject {
             guard groupingProvisional, regroupingKey != nil else { return groups }
             await withCheckedContinuation { groupingWaiters.append($0) }
         }
+    }
+
+    /// The source blocks in the order they were last drawn in, for as long
+    /// as the inbox only loses articles: block ids and the articles those
+    /// were made of.
+    private var sourceOrderCache: (ids: Set<String>, order: [String])?
+
+    /// `sourceGroups`, except that a clear never moves a block: the feed
+    /// whose newest article was cleared (or the section that stopped being
+    /// the largest) stays where it is while the reader goes through it.
+    /// The order is worked out afresh when something arrives.
+    private func stableSourceGroups(_ inbox: [Article]) -> [TopicGroup] {
+        let groups = Self.sourceGroups(inbox, labels: sectionLabels)
+        let ids = Set(inbox.map(\.id))
+        guard let cache = sourceOrderCache, ids.isSubset(of: cache.ids) else {
+            sourceOrderCache = (ids, groups.map(\.id))
+            return groups
+        }
+        let ordered = Self.keepingOrder(groups, previous: cache.order)
+        // the article set stays the one the order was made for, so an undo
+        // puts a block back where it was
+        sourceOrderCache = (cache.ids, ordered.map(\.id))
+        return ordered
+    }
+
+    /// `groups` arranged as `previous` (block ids) had them. A block that
+    /// was not there (a feed going from section blocks to one block, or
+    /// back) takes the place of its feed's first block.
+    static func keepingOrder(_ groups: [TopicGroup], previous: [String]) -> [TopicGroup] {
+        var rank: [String: Int] = [:], feedRank: [String: Int] = [:]
+        for (index, id) in previous.enumerated() {
+            rank[id] = index
+            let parts = id.split(separator: "|", maxSplits: 2)
+            if parts.count > 1, feedRank[String(parts[1])] == nil { feedRank[String(parts[1])] = index }
+        }
+        func place(_ group: TopicGroup) -> Int {
+            rank[group.id] ?? group.sourceFeedID.flatMap { feedRank[$0.uuidString] } ?? Int.max
+        }
+        return groups.enumerated()
+            .sorted { a, b in
+                let pa = place(a.element), pb = place(b.element)
+                return pa != pb ? pa < pb : a.offset < b.offset
+            }
+            .map(\.element)
     }
 
     /// One block per feed, newest feed first, members newest first (the

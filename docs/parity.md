@@ -46,6 +46,12 @@ Released in 1.34.0. After each assist run the app records where the rules and th
 - For the Android app: **applies** where it runs the assist. The file is per device and never synced, so the two reports are separate; the rule names should match so they can be read side by side.
 - Must not get wrong: nothing reads the report back into the grouping (the owner's decision); a split pair that no rule links directly is not a wrong link.
 
+### clear-keeps-group-order
+Released in 1.34.1. Clearing an article never moves its group in the Inbox: a topic group whose newest article was cleared used to drop down the list to the place its next article's date gave it, under a reader going through that group (the owner, 2026-12-05: "a bad user experience"). The group now stays where it is, what it splits into takes its place, and newest-first order returns with the next full regrouping (arrivals, a new verdict from the assist). The same in group-by-source mode: a feed's block keeps its place when its newest article goes, and a section block when it stops being the largest.
+- Where: the removals branch and the stand-in branch of `AppStore.groupedInbox` (no sort after a clear; arrivals merged in by date around the groups as they stand), `stableSourceGroups` and `AppStore.keepingOrder`; test `aClearNeverMovesASourceBlock`.
+- For the Android app: **applies** wherever its grouped inbox is sorted again after a clear (`groupedInbox` in `data/AppStore.kt` was ported from the code this changes).
+- Must not get wrong: the order is only kept while the inbox loses articles; anything arriving sorts newest first again, or a group cleared down to an old article sits at the top for good. An undo should put the group back where it was.
+
 ## Ported here
 
 - `peer-sync`: released in 1.34.0. `PeerProtocol.swift`, `PeerSync.swift`, `Views/PeerSyncSection.swift`; tests `PeerProtocolTests` (the spec's vectors, both roles over an in-memory pipe). Paired and synced both ways with the Android repo's `PeerHarness`; not yet tried against the Android app itself. Differences: the Mac listens whenever it runs with the toggle on; pairing requests are accepted while the popover is open on Settings; a device that cannot be reached shows no error; there is no per-device typed outside address (the address typed at pairing is "where it last answered").

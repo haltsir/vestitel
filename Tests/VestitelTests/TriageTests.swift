@@ -84,6 +84,23 @@ import Testing
         #expect(groups.map(\.articles.count) == [9, 5])
     }
 
+    @Test func aClearNeverMovesASourceBlock() {
+        let other = UUID()
+        // Dir.bg's newest article leads, so its block is first
+        var articles = [article("d0", "https://dir.bg/d0")]
+        articles += (0..<3).map { article("b\($0)", "https://boulevardbulgaria.bg/articles/b\($0)", feed: other) }
+        articles.append(article("d1", "https://dir.bg/d1"))
+        let before = AppStore.sourceGroups(articles)
+        #expect(before.map(\.id) == ["source|\(feed.uuidString)", "source|\(other.uuidString)"])
+        // d0 cleared: computed afresh the other feed is the newer one
+        let after = AppStore.sourceGroups(Array(articles.dropFirst()))
+        #expect(after.map(\.id) == ["source|\(other.uuidString)", "source|\(feed.uuidString)"])
+        #expect(AppStore.keepingOrder(after, previous: before.map(\.id)).map(\.id) == before.map(\.id))
+        // a feed's section blocks giving way to one block: it takes their place
+        let sections = ["source|\(feed.uuidString)|a", "source|\(feed.uuidString)|b", "source|\(other.uuidString)"]
+        #expect(AppStore.keepingOrder(after, previous: sections).map(\.id) == before.map(\.id))
+    }
+
     private func group(_ ids: [String], source: Bool = false) -> TopicGroup {
         TopicGroup(id: source ? "source|x" : ids.sorted().joined(separator: "|"), headline: "h",
                    articles: ids.map { article($0, nil) }, sourceFeedID: source ? feed : nil)
