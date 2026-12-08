@@ -52,6 +52,12 @@ Released in 1.34.1. Clearing an article never moves its group in the Inbox: a to
 - For the Android app: **applies** wherever its grouped inbox is sorted again after a clear (`groupedInbox` in `data/AppStore.kt` was ported from the code this changes).
 - Must not get wrong: the order is only kept while the inbox loses articles; anything arriving sorts newest first again, or a group cleared down to an old article sits at the top for good. An undo should put the group back where it was.
 
+### open-whole-group
+Released in 1.35.0. A group (a topic group, a source block, a section block) can be opened in the browser all at once: a button in its header (on hover, before the ×) and "Open N Articles" in the header's context menu. More than 10 articles and the header asks first, in place ("Open 145 tabs?", Open, Cancel). Opening marks the articles read and records them in the archive, like opening them one by one.
+- Where: `GroupBlock.openGroup`, `openWithoutAsking`, `confirmingOpen` and `HeaderTextButton` in `Views/InboxView.swift`; the opening itself is `AppStore.openAll`, which the Inbox footer's Open already used. No test (view code).
+- For the Android app: **applies**, behind whatever a group header offers there (its menu or a long press), with the same limit of 10 before asking.
+- Must not get wrong: the group is the one drawn, so under a smart inbox or the filter only the shown members open; one save for the batch, not one per article.
+
 ## Ported here
 
 - `peer-sync`: released in 1.34.0. `PeerProtocol.swift`, `PeerSync.swift`, `Views/PeerSyncSection.swift`; tests `PeerProtocolTests` (the spec's vectors, both roles over an in-memory pipe). Paired and synced both ways with the Android repo's `PeerHarness`; not yet tried against the Android app itself. Differences: the Mac listens whenever it runs with the toggle on; pairing requests are accepted while the popover is open on Settings; a device that cannot be reached shows no error; there is no per-device typed outside address (the address typed at pairing is "where it last answered").

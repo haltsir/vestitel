@@ -447,9 +447,23 @@ struct GroupBlock: View {
     @State private var armed = false
     @State private var dragIsHorizontal: Bool? = nil
     @State private var hovering = false
+    /// The header is asking "Open N tabs?" in place of its time and buttons.
+    @State private var confirmingOpen = false
 
     private static let actionWidth: CGFloat = 84
     private static let commitFraction: CGFloat = 0.75
+    /// Opening more articles than this at once is asked about first.
+    static let openWithoutAsking = 10
+
+    /// Every article of the group in the browser; a large group asks first,
+    /// in the header itself (the app has no alerts).
+    private func openGroup() {
+        if group.articles.count > Self.openWithoutAsking {
+            withAnimation(.easeOut(duration: 0.15)) { confirmingOpen = true }
+        } else {
+            store.openAll(group.articles)
+        }
+    }
 
     private var collapsed: Bool { store.collapsedGroupIDs.contains(group.id) }
     private var underCursor: Bool { store.inboxCursor == TriageItem.headerCursor(group.id) }
@@ -578,19 +592,48 @@ struct GroupBlock: View {
 
                 Spacer(minLength: 4)
 
-                // the group's own time, so a collapsed group still says when
-                Text(group.newest.articleDisplay)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                if confirmingOpen {
+                    // the same height as the buttons it replaces, so the
+                    // header does not grow while it asks
+                    Text("Open \(group.articles.count) tabs?")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                    HeaderTextButton(title: "Open", prominent: true,
+                                     help: "Open all \(group.articles.count) articles in your browser") {
+                        confirmingOpen = false
+                        store.openAll(group.articles)
+                    }
+                    HeaderTextButton(title: "Cancel", help: "Don't open anything") {
+                        withAnimation(.easeOut(duration: 0.15)) { confirmingOpen = false }
+                    }
+                } else {
+                    // the group's own time, so a collapsed group still says when
+                    Text(group.newest.articleDisplay)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
 
-                // on hover, like the × on every row; the frame stays reserved
-                RowActionButton(
-                    icon: "xmark",
-                    help: "Clear all \(group.articles.count) articles in this group",
-                    visible: hovering
-                ) {
-                    store.clearGroup(group)
+                    // on hover, like the × on every row; the frames stay reserved
+                    RowActionButton(
+                        icon: "arrow.up.forward.app",
+                        help: "Open all \(group.articles.count) articles in your browser",
+                        visible: hovering
+                    ) {
+                        openGroup()
+                    }
+                    RowActionButton(
+                        icon: "xmark",
+                        help: "Clear all \(group.articles.count) articles in this group",
+                        visible: hovering
+                    ) {
+                        store.clearGroup(group)
+                    }
                 }
+            }
+            // popover closed, or the group cleared down: no stale question
+            .onChange(of: store.popoverOpen) { _, open in if !open { confirmingOpen = false } }
+            .onChange(of: group.articles.count) { _, count in
+                if count <= Self.openWithoutAsking { confirmingOpen = false }
             }
             // The header sits on the block's own material, no band of its
             // own, so the group is one card in one colour. The group colour
@@ -610,6 +653,7 @@ struct GroupBlock: View {
             .onTapGesture { toggleCollapsed() }
             .help(collapsed ? "Expand group" : "Collapse group")
             .contextMenu {
+                Button("Open \(group.articles.count) Articles") { openGroup() }
                 Button("Clear \(group.articles.count) Articles") { store.clearGroup(group) }
                 if let key = group.sectionKey {
                     Button("Ignore “\(store.sectionName(key))”") { store.muteSection(key) }
@@ -657,6 +701,36 @@ struct GroupBlock: View {
         )
         .padding(.top, 5)
         .padding(.bottom, headerOnly && !collapsed ? 0 : 5)
+    }
+}
+
+/// "Open" / "Cancel" in a group header while it asks before opening many
+/// tabs: text buttons no taller than the icon buttons they stand in for.
+private struct HeaderTextButton: View {
+    let title: String
+    var prominent = false
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .foregroundStyle(prominent ? Color.white : .primary)
+                .background(
+                    prominent ? Color.accentColor.opacity(hovering ? 1 : 0.82)
+                              : Color.primary.opacity(hovering ? 0.18 : 0.08),
+                    in: RoundedRectangle(cornerRadius: 6)
+                )
+                .frame(height: 26)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .hoverTracking($hovering)
+        .help(help)
     }
 }
 
