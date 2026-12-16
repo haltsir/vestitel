@@ -7,7 +7,7 @@ struct InboxView: View {
 
     var body: some View {
         let groups = store.visibleGroupedInbox
-        let selected = store.selectedSmartInbox
+        let selected = store.selectedSmartInbox?.name
 
         VStack(spacing: 0) {
             if !store.settings.smartInboxes.isEmpty {
@@ -19,13 +19,21 @@ struct InboxView: View {
                     EmptyStateView(
                         icon: "magnifyingglass",
                         title: "No matches",
-                        subtitle: selected.map { "Nothing in \($0.name) matches “\(store.inboxFilterText.trimmingCharacters(in: .whitespaces))”." }
+                        subtitle: selected.map { "Nothing in \($0) matches “\(store.inboxFilterText.trimmingCharacters(in: .whitespaces))”." }
                             ?? "No inbox article matches “\(store.inboxFilterText.trimmingCharacters(in: .whitespaces))”."
+                    )
+                } else if store.storiesSelected {
+                    EmptyStateView(
+                        icon: "square.stack.3d.up",
+                        title: store.isGrouping ? "Grouping…" : "No stories right now",
+                        subtitle: store.isGrouping
+                            ? "Working out which articles tell the same story."
+                            : "Nothing in \(selected ?? "the inbox") is covered by more than one source."
                     )
                 } else if let selected {
                     EmptyStateView(
                         icon: "line.3.horizontal.decrease.circle",
-                        title: "Nothing in \(selected.name)",
+                        title: "Nothing in \(selected)",
                         subtitle: "No inbox article matches this smart inbox right now."
                     )
                 } else if store.feeds.isEmpty {
@@ -155,7 +163,7 @@ struct InboxView: View {
                 .help("Undo the last clear (U)")
             }
             let visible = store.visibleInbox
-            let scoped = store.selectedSmartInbox != nil || store.isInboxFiltering
+            let scoped = store.selectedSmartInbox != nil || store.storiesSelected || store.isInboxFiltering
             // fixed, so a full row squeezes the status text and the fold
             // button's word, never these labels (they wrapped mid-word)
             OpenAllButton(count: visible.count, title: "Open", onConfirming: { asking in

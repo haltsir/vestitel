@@ -84,6 +84,24 @@ import Testing
         #expect(groups.map(\.articles.count) == [9, 5])
     }
 
+    @Test func aStoryIsAGroupMoreThanOneSourceCovers() {
+        let other = UUID()
+        let two = TopicGroup(id: "a|b", headline: "h",
+                             articles: [article("a", nil), article("b", nil, feed: other)])
+        let oneSource = TopicGroup(id: "c|d", headline: "h", articles: [article("c", nil), article("d", nil)])
+        let alone = TopicGroup(id: "e", headline: nil, articles: [article("e", nil)])
+        #expect(AppStore.isStory(two))
+        #expect(!AppStore.isStory(oneSource))
+        #expect(!AppStore.isStory(alone))
+        // what the view already shows stays: "b" was cleared, "a" is still a story
+        let rest = TopicGroup(id: "a", headline: nil, articles: [article("a", nil)])
+        #expect(!AppStore.isStory(rest))
+        #expect(AppStore.isStory(rest, known: ["a", "b"]))
+        // a feed's block is never a story, however it came to be known
+        let block = TopicGroup(id: "source|x", headline: "h", articles: [article("a", nil)], sourceFeedID: feed)
+        #expect(!AppStore.isStory(block, known: ["a"]))
+    }
+
     @Test func aClearNeverMovesASourceBlock() {
         let other = UUID()
         // Dir.bg's newest article leads, so its block is first

@@ -122,11 +122,30 @@ struct ContentView: View {
                     ) {
                         withAnimation(.filterReveal) { store.toggleInboxFilter() }
                     }
+                    if store.settings.groupingEnabled {
+                        HeaderButton(
+                            icon: store.storiesSelected ? "square.stack.3d.up.fill" : "square.stack.3d.up",
+                            help: store.storiesSelected
+                                ? "Show every article"
+                                : "Only stories covered by more than one source"
+                        ) {
+                            store.storiesSelected.toggle()
+                        }
+                    }
+                    // Stories shows topics whatever this is set to, so while
+                    // it is on the button reads "off" and a click means
+                    // "sources, please": out of Stories and into the blocks.
+                    let bySource = store.settings.groupBySource && !store.storiesSelected
                     HeaderButton(
-                        icon: store.settings.groupBySource ? "rectangle.3.group.fill" : "rectangle.3.group",
-                        help: store.settings.groupBySource ? "Show topic groups" : "Group by source"
+                        icon: bySource ? "rectangle.3.group.fill" : "rectangle.3.group",
+                        help: bySource ? "Show topic groups" : "Group by source"
                     ) {
-                        store.settings.groupBySource.toggle()
+                        if store.storiesSelected {
+                            store.storiesSelected = false
+                            store.settings.groupBySource = true
+                        } else {
+                            store.settings.groupBySource.toggle()
+                        }
                     }
                 }
                 HeaderButton(

@@ -58,6 +58,12 @@ Released in 1.35.0. A group (a topic group, a source block, a section block) can
 - For the Android app: **applies**, behind whatever a group header offers there (its menu or a long press), with the same limit of 10 before asking.
 - Must not get wrong: the group is the one drawn, so under a smart inbox or the filter only the shown members open; one save for the batch, not one per article.
 
+### stories-view
+Released in 1.36.0. "Stories only", a toggle in the Inbox header next to group by source: the list shows only the topic groups that more than one source covers. Made for a large backlog (3,339 unread on 2026-12-16, 349 of them in stories): what several outlets report is read first, the single-source rest is left for later. It shows topics also when the Inbox is grouped by source, it combines with the selected smart inbox and the filter, and Open / Clear act on what it shows. Not persisted: every launch starts with it off.
+- Where: `AppStore.storiesSelected`, `isStory`, `storyGroups`, `topicGroupedInbox`, `InboxScope.storiesOnly` in `AppStore.swift`; the header button in `Views/ContentView.swift`, the empty state in `Views/InboxView.swift`; test `aStoryIsAGroupMoreThanOneSourceCovers`.
+- For the Android app: **applies**, as a toggle wherever group by source is switched there. It is deliberately not one of the views in the strip (the owner asked for a button; as a toggle it works inside a smart inbox).
+- Must not get wrong: a story is judged on the whole group and only then narrowed by the smart inbox and the filter; an article the list has shown stays in it until Stories is turned off or the app goes out of sight (`stickyStoryIDs`), or a two-source story loses its second article the moment the first is cleared; hidden with grouping off.
+
 ## Ported here
 
 - `peer-sync`: released in 1.34.0. `PeerProtocol.swift`, `PeerSync.swift`, `Views/PeerSyncSection.swift`; tests `PeerProtocolTests` (the spec's vectors, both roles over an in-memory pipe). Paired and synced both ways with the Android repo's `PeerHarness`; not yet tried against the Android app itself. Differences: the Mac listens whenever it runs with the toggle on; pairing requests are accepted while the popover is open on Settings; a device that cannot be reached shows no error; there is no per-device typed outside address (the address typed at pairing is "where it last answered").

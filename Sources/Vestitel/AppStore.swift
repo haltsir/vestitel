@@ -41,6 +41,7 @@ final class AppStore: ObservableObject {
                !settings.smartInboxes.contains(where: { $0.id == selected }) {
                 selectedSmartInboxID = nil   // the selected view was deleted
             }
+            if !settings.groupingEnabled, storiesSelected { storiesSelected = false }
             if !adoptingSettings,
                Self.syncableSettings(settings) != Self.syncableSettings(oldValue) {
                 settingsUpdatedAt = Date()
@@ -321,6 +322,38 @@ final class AppStore: ObservableObject {
     /// The subtab the Inbox tab is showing; nil = All. In-memory only.
     @Published var selectedSmartInboxID: UUID? = nil
 
+    /// "Stories only", the header's stack button: the list shows just the
+    /// topic groups that more than one source covers (`isStory`), whatever
+    /// the Inbox is grouped by. A way of looking at the list like group by
+    /// source, not a saved view: it combines with the selected smart inbox
+    /// and the ad-hoc filter. In-memory only, so a launch never opens onto
+    /// a list with most of the inbox hidden.
+    @Published var storiesSelected = false {
+        didSet { if !storiesSelected { stickyStoryIDs = [] } }
+    }
+    /// Articles the Stories view has shown since it was turned on (or the
+    /// popover opened). They stay in it while they are in the inbox: a
+    /// two-source story cleared down to one source would otherwise vanish
+    /// from under the reader with its last articles unread.
+    private var stickyStoryIDs: Set<String> = []
+
+    /// A story for the Stories view: a topic group with articles from two
+    /// feeds or more, or one the view is already showing (`known`).
+    static func isStory(_ group: TopicGroup, known: Set<String> = []) -> Bool {
+        guard group.sourceFeedID == nil, let first = group.articles.first else { return false }
+        if group.articles.contains(where: { $0.feedID != first.feedID }) { return true }
+        return !known.isEmpty && group.articles.contains { known.contains($0.id) }
+    }
+
+    /// The stories in the inbox, in the grouping's order.
+    private func storyGroups() -> [TopicGroup] {
+        let stories = topicGroupedInbox.filter { Self.isStory($0, known: stickyStoryIDs) }
+        if storiesSelected, popoverOpen {
+            for group in stories { stickyStoryIDs.formUnion(group.articles.map(\.id)) }
+        }
+        return stories
+    }
+
     var selectedSmartInbox: SmartInbox? {
         guard let id = selectedSmartInboxID else { return nil }
         return settings.smartInboxes.first { $0.id == id }
@@ -396,13 +429,16 @@ final class AppStore: ObservableObject {
     struct InboxScope {
         let smartInbox: SmartInbox?
         let terms: [String]
+        /// The Stories view: decided per group, not per article.
+        let storiesOnly: Bool
         let feedURLByID: [UUID: URL]
         let feedTitleByID: [UUID: String]
-        var isNarrowing: Bool { smartInbox != nil || !terms.isEmpty }
+        var isNarrowing: Bool { smartInbox != nil || !terms.isEmpty || storiesOnly }
     }
 
     var inboxScope: InboxScope {
         InboxScope(smartInbox: selectedSmartInbox, terms: inboxFilterTerms,
+                   storiesOnly: storiesSelected,
                    feedURLByID: feedURLByID,
                    feedTitleByID: Dictionary(feeds.map { ($0.id, $0.title.lowercased()) },
                                              uniquingKeysWith: { a, _ in a }))
@@ -429,6 +465,7 @@ final class AppStore: ObservableObject {
     var visibleInbox: [Article] {
         let scope = inboxScope
         guard scope.isNarrowing else { return inbox }
+        if scope.storiesOnly { return visibleGroupedInbox.flatMap(\.articles) }
         return inbox.filter { matches($0, scope) }
     }
 
@@ -439,7 +476,8 @@ final class AppStore: ObservableObject {
     var visibleGroupedInbox: [TopicGroup] {
         let scope = inboxScope
         guard scope.isNarrowing else { return groupedInbox }
-        return groupedInbox.compactMap { group in
+        // a story is judged whole, then narrowed like any other group
+        return (scope.storiesOnly ? storyGroups() : groupedInbox).compactMap { group in
             let members = group.articles.filter { matches($0, scope) }
             guard !members.isEmpty else { return nil }
             return TopicGroup(id: group.id, headline: group.headline, articles: members,
@@ -616,8 +654,16 @@ final class AppStore: ObservableObject {
                              structure: [(headline: String?, ids: [String])])?
 
     var groupedInbox: [TopicGroup] {
+        // the Stories view is about topics even when the list shows feeds
+        if settings.groupBySource, !storiesSelected { return stableSourceGroups(inbox) }
+        return topicGroupedInbox
+    }
+
+    /// The inbox as topic groups, whatever the list is grouped by: what
+    /// `groupedInbox` shows outside group-by-source mode, and what the
+    /// Stories view and its chip count read in either mode.
+    var topicGroupedInbox: [TopicGroup] {
         let inbox = self.inbox
-        if settings.groupBySource { return stableSourceGroups(inbox) }
         guard settings.groupingEnabled else {
             return inbox.map { TopicGroup(id: $0.id, headline: nil, articles: [$0]) }
         }
@@ -760,7 +806,7 @@ final class AppStore: ObservableObject {
         regroupingKey = nil
         // The inbox may have moved on meanwhile: a clear is folded into
         // this result in place, anything else starts the next pass from it.
-        _ = groupedInbox
+        _ = topicGroupedInbox
         if regroupingKey == nil {
             isGrouping = false
             let waiters = groupingWaiters
@@ -1191,7 +1237,9 @@ final class AppStore: ObservableObject {
 
     /// True while the popover is open — the menu bar icon shows its
     /// head-coloured "you're looking at me" variant.
-    @Published var popoverOpen = false
+    @Published var popoverOpen = false {
+        didSet { if !popoverOpen { stickyStoryIDs = [] } }
+    }
 
     /// The user opened the popover — acknowledge the new-articles indicator
     /// and pull the latest state from the other machines.
