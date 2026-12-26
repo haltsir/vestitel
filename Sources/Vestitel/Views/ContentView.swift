@@ -86,7 +86,14 @@ struct ContentView: View {
                 }
 
                 if tab == .inbox, store.unreadCount > 0, !store.inboxFilterShown {
-                    Text("\(store.unreadCount) unread")
+                    // One line always: with six header buttons, a four-digit
+                    // count and the "N new" button the row is a few points
+                    // short, and both capsules wrapped (the button into a
+                    // ball, one character a line). The word goes first.
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(store.unreadCount) unread").lineLimit(1).fixedSize()
+                        Text("\(store.unreadCount)").lineLimit(1).fixedSize()
+                    }
                         .font(.system(size: 11, weight: .semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -100,8 +107,10 @@ struct ContentView: View {
                     Button {
                         store.revealHeldArticles()
                     } label: {
-                        Label("\(store.heldCount) new", systemImage: "arrow.down")
+                        Label("\(store.heldCount)", systemImage: "arrow.down")
                             .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(Color.accentColor, in: Capsule())

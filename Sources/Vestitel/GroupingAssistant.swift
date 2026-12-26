@@ -161,6 +161,12 @@ enum GroupingAssistant {
     Give every assignment and new group a headline. \(headlineRule)
     """
 
+    /// The closing lines about an empty "merges" are there because without
+    /// them Sonnet wrote a merges entry in most answers that had nothing to
+    /// merge, headline "x", naming one group or two unrelated ones (replayed
+    /// on six logged requests, 2026-12-17: a two-group filler in 10 of 36
+    /// answers without the lines, in none of 35 with them). The parser drops
+    /// a merge without a headline either way.
     static let reviewSystemPrompt = """
     You review story groups that a news reader's app formed by matching words across headlines, \
     mostly Bulgarian and English news. Groups to review come first (G1, G2, …), each with \
@@ -178,7 +184,9 @@ enum GroupingAssistant {
     the court rulings on it, the protests and the parties' reactions all belong together. Split \
     only what is about something else altogether. A group that is one story needs no entry. Then, among all listed groups, add a merges entry \
     for each set of groups that report one and the same story, with a headline for the merged \
-    story. \(headlineRule) When unsure, leave a group as it is and do not merge.
+    story. \(headlineRule) When unsure, leave a group as it is and do not merge. Most reviews find \
+    nothing to merge: the answer is then "merges": []. An empty list is a complete answer; never \
+    write an entry to say there is nothing, and never a merge that names a single group.
 
     \(echoRule)
     """
@@ -437,7 +445,12 @@ enum GroupingAssistant {
                       !merged.contains(g), !groups.contains(g) else { continue }
                 groups.append(g)
             }
-            guard groups.count >= 2 else { continue }
+            // A merge with no headline is not a verdict. The schema requires
+            // the field, and a review with nothing to merge sometimes fills
+            // the array anyway: one entry, headline "x", naming a group or
+            // two. One such entry joined a House vote on the Epstein files
+            // to a child's death in Vratsa.
+            guard groups.count >= 2, let headline = cleanHeadline(item["headline"]) else { continue }
             let separated = !apart.isEmpty && groups.contains { x in
                 groups.contains { y in
                     x < y && all[x].ids.contains { a in all[y].ids.contains { apart.contains(GroupingHints.key(a, $0)) } }
@@ -449,9 +462,7 @@ enum GroupingAssistant {
                 guard let a = all[x].ids.first, let b = all[y].ids.first else { continue }
                 verdict.hints.link(GroupingHints.key(a, b))
             }
-            if let headline = cleanHeadline(item["headline"]) {
-                for g in groups { for id in all[g].ids { verdict.hints.headlines[id] = headline } }
-            }
+            for g in groups { for id in all[g].ids { verdict.hints.headlines[id] = headline } }
             // its own verdict: not a subject of the next run
             verdict.reviewed.append(groups.flatMap { all[$0].ids })
             verdict.merges += 1
@@ -482,11 +493,13 @@ enum GroupingAssistant {
             }
             placed.insert(a)
             let arrival = arrivals[a], story = stories[g]
-            guard let anchor = story.ids.first else { continue }
+            // no headline, no verdict: a placeholder ("x") is what the model
+            // writes into an entry it had no reason to make (see the same
+            // guard on a review merge)
+            guard let anchor = story.ids.first, let written = cleanHeadline(item["headline"]) else { continue }
             verdict.hints.link(GroupingHints.key(arrival.id, anchor))
-            if let headline = story.label ?? cleanHeadline(item["headline"]) {
-                for id in story.ids + [arrival.id] { verdict.hints.headlines[id] = headline }
-            }
+            let headline = story.label ?? written
+            for id in story.ids + [arrival.id] { verdict.hints.headlines[id] = headline }
             verdict.joined += 1
         }
 
@@ -501,14 +514,12 @@ enum GroupingAssistant {
                 }
                 members.append(a)
             }
-            guard members.count >= 2 else { continue }
+            guard members.count >= 2, let headline = cleanHeadline(item["headline"]) else { continue }
             placed.formUnion(members)
             for (x, y) in zip(members, members.dropFirst()) {
                 verdict.hints.link(GroupingHints.key(arrivals[x].id, arrivals[y].id))
             }
-            if let headline = cleanHeadline(item["headline"]) {
-                for m in members { verdict.hints.headlines[arrivals[m].id] = headline }
-            }
+            for m in members { verdict.hints.headlines[arrivals[m].id] = headline }
             verdict.formed += 1
         }
         return verdict

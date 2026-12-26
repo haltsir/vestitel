@@ -142,6 +142,20 @@ struct GroupingAssistantTests {
         #expect(verdict.reviewed == [["m1", "m2", "m3"], ["b1", "b2"], ["m2", "m3"], ["b1", "b2", "s1", "s2"]])
     }
 
+    /// The real case: with nothing to merge, the review still wrote one
+    /// merges entry with the placeholder headline "x", and the two groups it
+    /// named (a House vote on the Epstein files, a child's death in Vratsa)
+    /// became one. A merge without a headline is filler, not a verdict.
+    @Test func mergeWithPlaceholderHeadlineIsIgnored() throws {
+        let answer = """
+        {"splits":[],"merges":[{"groups":[{"group":1,"groupTitle":"Парламентът прие"},{"group":2,"groupTitle":"Левски победи"}],"headline":"x"}]}
+        """
+        let verdict = try GroupingAssistant.parseReview(response(answer: answer), subjects: [stories[0]], context: [stories[1]])
+        #expect(verdict.hints.isEmpty && verdict.merges == 0 && verdict.mismatched == 0)
+        // the subject was still looked at; no merged composition is recorded
+        #expect(verdict.reviewed == [stories[0].ids])
+    }
+
     /// The real case: the headline was about A3 but the number next to it
     /// said A4, and potatoes met a Volkswagen. The echoed title now catches
     /// the slip and the verdict is dropped, not applied.
@@ -169,14 +183,16 @@ struct GroupingAssistantTests {
     }
 
     /// The real case: a required "headline" filled with "x" named a group.
+    /// Since the Epstein/Vratsa merge such an entry is dropped whole.
     @Test func placeholderHeadlineIsDropped() throws {
         let answer = """
         {"assignments":[{"article":1,"articleTitle":"Депутатите гласуваха","group":2,"groupTitle":"Левски победи","headline":"x"}],
          "newGroups":[{"articles":[{"article":2,"articleTitle":"Shelly Group продадена"},{"article":3,"articleTitle":"Шнайдер Електрик купува"}],"headline":"n/a"}]}
         """
         let verdict = try GroupingAssistant.parse(response(answer: answer), stories: stories, arrivals: arrivals)
-        #expect(verdict.joined == 1 && verdict.formed == 1)
-        #expect(verdict.hints.links.count == 2 && verdict.hints.headlines.isEmpty)
+        // an entry without a headline is filler: neither linked nor labelled
+        #expect(verdict.joined == 0 && verdict.formed == 0)
+        #expect(verdict.hints.isEmpty)
         #expect(!GroupingAssistant.isHeadline("x") && !GroupingAssistant.isHeadline("- -"))
         #expect(GroupingAssistant.isHeadline("Бюджет 2027"))
     }
