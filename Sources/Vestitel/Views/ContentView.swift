@@ -323,6 +323,9 @@ struct ArticleRow: View {
     /// In a source block every row is from the same feed, so the meta
     /// line skips the source mark and name.
     var hidesSource = false
+    /// A member row that wears its own thumbnail all the same: the rows of
+    /// a source block, which has no banner (see `SourceBlockRow`).
+    var showsThumbnail = false
 
     @State private var hovering = false
     @State private var justCopied = false
@@ -646,8 +649,10 @@ struct ArticleRow: View {
 
             Spacer(minLength: 0)
 
-            // grouped rows have no thumbnail: the group's banner is the photo
-            if !compact, placement == .standalone, let imageURL = article.imageURL {
+            // A topic group's rows have no thumbnail: the group's banner is
+            // the photo. A source block is a list of unrelated articles and
+            // has no banner, so its rows keep theirs.
+            if !compact, placement == .standalone || showsThumbnail, let imageURL = article.imageURL {
                 ArticleThumbnail(url: imageURL)
             }
 

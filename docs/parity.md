@@ -88,6 +88,12 @@ Released in 1.37.0. An Atom entry with `<content>` (text or html) and no `<summa
 - For the Android app: **applies**, if its parser skips Atom `<content>` the same way.
 - Must not get wrong: `<summary>` wins wherever it stands in the entry; an xhtml body is not read; the cut matters (the feed carries whole articles); muted keywords now match in that text too, for new arrivals only.
 
+### source-block-thumbnails
+Released in 1.37.1. In group by source every row shows its article's thumbnail (not in compact rows); a story inside a block shows one, on its first article that has an image. The rows had no image at all: they were drawn like the rows of a topic group, whose photo is the group's banner, and a source block has no banner.
+- Where: `ArticleRow.showsThumbnail` in `Views/ContentView.swift`, `ThreadRun.photoID` and `SourceBlockRow` in `Views/InboxView.swift`; the photo lines of test `aStoryStaysTogetherInsideItsSourceBlock`.
+- For the Android app: **applies**, if its source blocks draw rows without images.
+- Must not get wrong: topic groups keep one photo per story (the owner, 2026-12-29: "for stories it should stay one image per story").
+
 ## Ported here
 
 - `peer-sync`: released in 1.34.0. `PeerProtocol.swift`, `PeerSync.swift`, `Views/PeerSyncSection.swift`; tests `PeerProtocolTests` (the spec's vectors, both roles over an in-memory pipe). Paired and synced both ways with the Android repo's `PeerHarness`; not yet tried against the Android app itself. Differences: the Mac listens whenever it runs with the toggle on; pairing requests are accepted while the popover is open on Settings; a device that cannot be reached shows no error; there is no per-device typed outside address (the address typed at pairing is "where it last answered").

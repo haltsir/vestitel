@@ -764,7 +764,10 @@ struct SourceBlockRow: View {
             if let thread, let members = thread.members {
                 ThreadLabel(label: thread.label, members: members, tint: tint)
             }
-            ArticleRow(article: article, placement: .member, hidesSource: true)
+            // Every row its photo; a story one photo, like a topic group:
+            // its first article that has one wears it.
+            ArticleRow(article: article, placement: .member, hidesSource: true,
+                       showsThumbnail: thread.map { $0.photoID == article.id } ?? true)
         }
             .padding(.leading, thread == nil ? 0 : 9)
             // one bar down the side of the story's rows
@@ -797,6 +800,8 @@ struct ThreadRun {
     /// the label and its buttons).
     let members: [Article]?
     let isLast: Bool
+    /// The story's one photo: its first article with an image.
+    let photoID: String?
 }
 
 extension TopicGroup {
@@ -813,9 +818,10 @@ extension TopicGroup {
             while end < articles.count, threads[articles[end].id]?.key == story.key { end += 1 }
             if end - start > 1 {
                 let members = Array(articles[start..<end])
+                let photoID = members.first { $0.imageURL != nil }?.id
                 for (offset, article) in members.enumerated() {
                     runs[article.id] = ThreadRun(label: story.label, members: offset == 0 ? members : nil,
-                                                 isLast: offset == members.count - 1)
+                                                 isLast: offset == members.count - 1, photoID: photoID)
                 }
             }
             start = end
