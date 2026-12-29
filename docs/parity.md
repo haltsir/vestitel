@@ -70,6 +70,24 @@ Released in 1.36.1. A verdict of the assist is applied only when it comes with a
 - For the Android app: **applies**, if its parsers link before looking at the headline; the prompt lines come across verbatim. Replayed on six logged review requests on 2026-12-17: without the lines 10 of 36 answers carried a two-group filler merge, with them none of 35.
 - Must not get wrong: the dropped merge is not counted as mismatched and records no merged composition as reviewed; the subjects of the request still count as reviewed. A join into a story that already has a label still needs the model's own headline to be real, even though the label is what gets shown. Do not add "and many nothing to split" to the prompt: that wording brought the fillers back on one request.
 
+### source-block-date-buckets
+Released in 1.37.0. In group by source, a feed with no sections and 40 articles or more is one block per age: Today, This Week, Last Week, then calendar months ("Earlier in December", "November"). Made for Булевард България: 720 articles, every link under /articles/, no categories, one block.
+- Where: `Sections.dateBuckets`, the `dated` branch of `AppStore.sourceGroups`; test `aLargeFeedWithoutSectionsSplitsByAge`.
+- For the Android app: **applies**, wherever it has section blocks.
+- Must not get wrong: only for a feed that has no section buckets; the bucket of an article in a story is the one of the story's newest article (see `source-block-story-threads`); month names do not follow the device's region unless the rest of the interface does.
+
+### source-block-story-threads
+Released in 1.37.0. In group by source, the articles of one story (as the topic grouping finds them) stand together inside their block, at the story's newest article, under the story's name with a count and buttons to open or clear the story. One outlet returning to an event (three pieces on one hearing over three days) is read as one thing.
+- Where: `TopicGroup.threads`, `StoryThread`, `AppStore.storyPlaces`, `stableSourceGroups` and `block` in `AppStore.sourceGroups`; `threadRuns()`, `ThreadLabel` and `SourceBlockRow.thread` in `Views/InboxView.swift`; test `aStoryStaysTogetherInsideItsSourceBlock`.
+- For the Android app: **applies**.
+- Must not get wrong: a clear never moves a story (the places are kept while the inbox only loses articles, like the block order); a story is a run only among the articles shown, so one left alone by a smart inbox or the filter is a plain row; in a feed split into sections an article whose story continues in another section keeps its own date; the name is part of the first row, not a list item of its own.
+
+### atom-content-as-summary
+Released in 1.37.0. An Atom entry with `<content>` (text or html) and no `<summary>` gets the opening of the content as its summary, cut to 500 characters at a word. Such a feed had no summaries, so grouping, the filter and muted keywords saw only its titles.
+- Where: `FeedParser` (the `content` cases, `excerpt`); tests `atomContentStandsInForAMissingSummary`, the summary line in `repairsStrayApostropheInAttribute`.
+- For the Android app: **applies**, if its parser skips Atom `<content>` the same way.
+- Must not get wrong: `<summary>` wins wherever it stands in the entry; an xhtml body is not read; the cut matters (the feed carries whole articles); muted keywords now match in that text too, for new arrivals only.
+
 ## Ported here
 
 - `peer-sync`: released in 1.34.0. `PeerProtocol.swift`, `PeerSync.swift`, `Views/PeerSyncSection.swift`; tests `PeerProtocolTests` (the spec's vectors, both roles over an in-memory pipe). Paired and synced both ways with the Android repo's `PeerHarness`; not yet tried against the Android app itself. Differences: the Mac listens whenever it runs with the toggle on; pairing requests are accepted while the popover is open on Settings; a device that cannot be reached shows no error; there is no per-device typed outside address (the address typed at pairing is "where it last answered").

@@ -152,4 +152,81 @@ import Testing
         #expect(TriageItem.successor(of: 0, in: pair, now: after) == "b")
         #expect(TriageItem.successor(of: 0, in: [.article(id: "a", groupID: nil)], now: []) == nil)
     }
+
+    // MARK: Date blocks and stories inside a source block
+
+    /// A fixed noon, so "today" and the month edges do not depend on when
+    /// the test runs.
+    private var noon: Date {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        return utc.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 12))!
+    }
+    private func dated(_ id: String, daysAgo: Double) -> Article {
+        Article(id: id, feedID: feed, sourceTitle: "Булевард България", title: id,
+                link: URL(string: "https://boulevardbulgaria.bg/articles/\(id)"),
+                summary: nil, published: noon.addingTimeInterval(-daysAgo * 86_400), fetchedAt: noon)
+    }
+
+    /// The real case: 720 articles under /articles/, one block. A large
+    /// feed without sections is one block per age, newest first.
+    @Test func aLargeFeedWithoutSectionsSplitsByAge() {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        var ages: [Double] = [0.1, 0.2]
+        for day in 1...58 { ages.append(Double(day)) }
+        ages.append(70)
+        let articles = ages.enumerated().map { dated("a\($0)", daysAgo: $1) }
+        let buckets = Sections.dateBuckets(articles, now: noon, calendar: utc)
+        #expect(buckets?.map(\.label) == ["Today", "This Week", "Last Week", "Earlier in December", "November", "October"])
+        #expect(buckets?.map(\.articles.count) == [2, 6, 7, 15, 30, 1])
+        #expect(buckets?.map(\.key) == ["@today", "@week", "@lastweek", "@2026-12", "@2026-11", "@2026-10"])
+        // a small feed, or one of a single age, stays one block
+        #expect(Sections.dateBuckets(Array(articles.prefix(Sections.datedMinimum - 1)), now: noon, calendar: utc) == nil)
+        #expect(Sections.dateBuckets((0..<50).map { dated("t\($0)", daysAgo: 0.01 * Double($0)) }, now: noon, calendar: utc) == nil)
+        // a month of another year says which
+        let old = Sections.dateBuckets(articles + [dated("x", daysAgo: 400)], now: noon, calendar: utc)
+        #expect(old?.last?.label == "November 2025")
+
+        let groups = AppStore.sourceGroups(articles, now: noon)
+        #expect(groups.count >= 5 && groups.allSatisfy { $0.sourceFeedID == feed && $0.sectionKey == nil })
+        #expect(groups.first?.headline == "Булевард България · Today")
+        #expect(groups.first?.id == "source|\(feed.uuidString)|@today")
+    }
+
+    /// One outlet coming back to an event: the story's articles stand
+    /// together at its newest one, in that one's block, and are named.
+    @Test func aStoryStaysTogetherInsideItsSourceBlock() {
+        var articles = (0..<50).map { dated("a\($0)", daysAgo: 0.5 + Double($0)) }
+        // a1 (yesterday), a9 (last week) and a20 (earlier this month)
+        let story = StoryThread(key: "a1", label: "Хуанг пред Конгреса")
+        let stories = ["a1": story, "a9": story, "a20": story,
+                       // a story whose other article is in another feed: no thread here
+                       "a3": StoryThread(key: "a3", label: "Сам")]
+        let groups = AppStore.sourceGroups(articles, stories: stories, now: noon)
+        let week = groups[1]
+        #expect(week.headline == "Булевард България · This Week")
+        #expect(week.articles.map(\.id) == ["a1", "a9", "a20", "a2", "a3", "a4", "a5", "a6"])
+        #expect(Set(week.threads.keys) == ["a1", "a9", "a20"])
+        #expect(groups.dropFirst(2).allSatisfy { g in !g.articles.contains { ["a9", "a20"].contains($0.id) } })
+        let runs = week.threadRuns()
+        #expect(runs["a1"]?.members?.map(\.id) == ["a1", "a9", "a20"] && runs["a1"]?.label == "Хуанг пред Конгреса")
+        #expect(runs["a9"]?.members == nil && runs["a9"]?.isLast == false && runs["a20"]?.isLast == true)
+        #expect(runs["a2"] == nil && runs["a3"] == nil)
+        // narrowed to one article (a smart inbox, the filter) it is a plain row
+        var narrowed = week
+        narrowed.articles.removeAll { ["a9", "a20"].contains($0.id) }
+        #expect(narrowed.threadRuns().isEmpty)
+
+        // A clear never moves it: with the places the list was drawn with,
+        // the story stays where it stood when its newest article goes
+        // (worked out afresh it would drop to last week, to a9's own date).
+        let places = AppStore.storyPlaces(articles, stories: stories)
+        #expect(places.keys.sorted() == ["a20", "a9"])
+        articles.removeAll { $0.id == "a1" }
+        let after = AppStore.sourceGroups(articles, stories: ["a9": story, "a20": story], places: places, now: noon)
+        #expect(after[1].articles.map(\.id) == ["a9", "a20", "a2", "a3", "a4", "a5", "a6"])
+        let afresh = AppStore.sourceGroups(articles, stories: ["a9": story, "a20": story], now: noon)
+        #expect(afresh[1].articles.map(\.id) == ["a2", "a3", "a4", "a5", "a6"])
+    }
 }

@@ -481,7 +481,8 @@ final class AppStore: ObservableObject {
             let members = group.articles.filter { matches($0, scope) }
             guard !members.isEmpty else { return nil }
             return TopicGroup(id: group.id, headline: group.headline, articles: members,
-                              sourceFeedID: group.sourceFeedID, sectionKey: group.sectionKey)
+                              sourceFeedID: group.sourceFeedID, sectionKey: group.sectionKey,
+                              threads: group.threads)
         }
     }
 
@@ -831,13 +832,67 @@ final class AppStore: ObservableObject {
     /// were made of.
     private var sourceOrderCache: (ids: Set<String>, order: [String])?
 
+    /// Where the articles of a story stand in their source block, for as
+    /// long as the inbox only loses articles and the grouping is the same.
+    private var storyPlaceCache: (ids: Set<String>, revision: Int, places: [String: Date])?
+
+    /// Where an article stands in its source block when that is not its
+    /// own date: with its story, at the story's newest article in the same
+    /// block (the same feed, and the same section where the feed is split
+    /// into sections: an article whose story continues in another section
+    /// stays at its own date). Only such articles are listed.
+    static func storyPlaces(_ inbox: [Article], stories: [String: StoryThread]) -> [String: Date] {
+        guard !stories.isEmpty else { return [:] }
+        var byFeed: [UUID: [Article]] = [:]
+        for article in inbox { byFeed[article.feedID, default: []].append(article) }
+        var places: [String: Date] = [:]
+        for (feedID, articles) in byFeed where articles.contains(where: { stories[$0.id] != nil }) {
+            var section: [String: String] = [:]
+            for bucket in Sections.buckets(articles) ?? [] {
+                for article in bucket.articles { section[article.id] = bucket.key }
+            }
+            func slot(_ article: Article) -> String? {
+                stories[article.id].map { feedID.uuidString + "|" + (section[article.id] ?? "") + "|" + $0.key }
+            }
+            var newest: [String: Date] = [:]
+            for article in articles {
+                guard let slot = slot(article) else { continue }
+                newest[slot] = max(newest[slot] ?? .distantPast, article.published)
+            }
+            for article in articles {
+                if let slot = slot(article), let date = newest[slot], date != article.published {
+                    places[article.id] = date
+                }
+            }
+        }
+        return places
+    }
+
     /// `sourceGroups`, except that a clear never moves a block: the feed
     /// whose newest article was cleared (or the section that stopped being
     /// the largest) stays where it is while the reader goes through it.
     /// The order is worked out afresh when something arrives.
     private func stableSourceGroups(_ inbox: [Article]) -> [TopicGroup] {
-        let groups = Self.sourceGroups(inbox, labels: sectionLabels)
         let ids = Set(inbox.map(\.id))
+        // The stories the topic grouping found, to keep each one together
+        // inside its block. A clear never moves a story either: where each
+        // article stands is remembered like the block order, until
+        // something arrives or a regrouping lands.
+        var stories: [String: StoryThread] = [:]
+        if settings.groupingEnabled {
+            for group in topicGroupedInbox where group.articles.count > 1 {
+                let thread = StoryThread(key: group.articles[0].id, label: group.headline ?? "Related stories")
+                for article in group.articles { stories[article.id] = thread }
+            }
+        }
+        let places: [String: Date]
+        if let cache = storyPlaceCache, cache.revision == groupingRevision, ids.isSubset(of: cache.ids) {
+            places = cache.places
+        } else {
+            places = Self.storyPlaces(inbox, stories: stories)
+            storyPlaceCache = (ids, groupingRevision, places)
+        }
+        let groups = Self.sourceGroups(inbox, labels: sectionLabels, stories: stories, places: places)
         guard let cache = sourceOrderCache, ids.isSubset(of: cache.ids) else {
             sourceOrderCache = (ids, groups.map(\.id))
             return groups
@@ -874,8 +929,43 @@ final class AppStore: ObservableObject {
     /// inbox is already sorted). A feed with one article is still a block,
     /// so the mode reads the same top to bottom. A feed that spans several
     /// sections (`Sections.buckets`) is one block per section instead,
-    /// largest first, so a rubric can be folded or cleared in one go.
-    static func sourceGroups(_ inbox: [Article], labels: [String: String] = [:]) -> [TopicGroup] {
+    /// largest first, so a rubric can be folded or cleared in one go; a
+    /// large feed without sections is one block per age
+    /// (`Sections.dateBuckets`). Inside a block the articles of one story
+    /// (`stories`, from the topic grouping) stand together at the story's
+    /// newest article (`places`; worked out here when not given).
+    static func sourceGroups(_ inbox: [Article], labels: [String: String] = [:],
+                             stories: [String: StoryThread] = [:], places: [String: Date]? = nil,
+                             now: Date = Date()) -> [TopicGroup] {
+        let places = places ?? storyPlaces(inbox, stories: stories)
+        func place(_ article: Article) -> Date { places[article.id] ?? article.published }
+        func block(id: String, headline: String, articles: [Article], feedID: UUID, sectionKey: String? = nil) -> TopicGroup {
+            var group = TopicGroup(id: id, headline: headline, articles: articles,
+                                   sourceFeedID: feedID, sectionKey: sectionKey)
+            guard !stories.isEmpty else { return group }
+            var counts: [String: Int] = [:]
+            var moved = false
+            for article in articles {
+                if let key = stories[article.id]?.key { counts[key, default: 0] += 1 }
+                if places[article.id] != nil { moved = true }
+            }
+            for article in articles {
+                if let story = stories[article.id], (counts[story.key] ?? 0) > 1 { group.threads[article.id] = story }
+            }
+            if moved {
+                // a story's articles share a place; the key keeps another
+                // article of that very minute from landing among them
+                group.articles = articles.map { (place($0), stories[$0.id]?.key ?? "", $0) }
+                    .sorted { a, b in
+                        if a.0 != b.0 { return a.0 > b.0 }
+                        if a.1 != b.1 { return a.1 < b.1 }
+                        return a.2.published > b.2.published
+                    }
+                    .map(\.2)
+            }
+            return group
+        }
+
         var order: [UUID] = []
         var members: [UUID: [Article]] = [:]
         for article in inbox {
@@ -886,12 +976,13 @@ final class AppStore: ObservableObject {
             let articles = members[feedID] ?? []
             let source = articles.first?.sourceTitle ?? ""
             guard let buckets = Sections.buckets(articles) else {
-                return [TopicGroup(
-                    id: "source|\(feedID.uuidString)",
-                    headline: source,
-                    articles: articles,
-                    sourceFeedID: feedID
-                )]
+                guard let dated = Sections.dateBuckets(articles, now: now, date: place) else {
+                    return [block(id: "source|\(feedID.uuidString)", headline: source, articles: articles, feedID: feedID)]
+                }
+                return dated.map { bucket in
+                    block(id: "source|\(feedID.uuidString)|\(bucket.key)", headline: "\(source) · \(bucket.label)",
+                          articles: bucket.articles, feedID: feedID)
+                }
             }
             // one name on two sections (Dir.bg has "Новини" under auto.
             // and under trip.) is told apart by the subdomain
@@ -902,13 +993,9 @@ final class AppStore: ObservableObject {
                 if repeated[name] != nil, let sub = bucket.key.split(separator: ".").first, !bucket.key.isEmpty {
                     label += " (\(sub))"
                 }
-                return TopicGroup(
-                    id: "source|\(feedID.uuidString)|\(bucket.key)",
-                    headline: "\(source) · \(label)",
-                    articles: bucket.articles,
-                    sourceFeedID: feedID,
-                    sectionKey: bucket.key.isEmpty ? nil : bucket.key
-                )
+                return block(id: "source|\(feedID.uuidString)|\(bucket.key)", headline: "\(source) · \(label)",
+                             articles: bucket.articles, feedID: feedID,
+                             sectionKey: bucket.key.isEmpty ? nil : bucket.key)
             }
         }
     }

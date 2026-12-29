@@ -65,8 +65,10 @@ struct InboxView: View {
                                     GroupBlock(group: group, headerOnly: true)
                                         .id(TriageItem.headerCursor(group.id))
                                     if !store.collapsedGroupIDs.contains(group.id) {
+                                        let runs = group.threadRuns()
                                         ForEach(group.articles) { article in
-                                            SourceBlockRow(article: article, isLast: article.id == group.articles.last?.id)
+                                            SourceBlockRow(article: article, isLast: article.id == group.articles.last?.id,
+                                                           thread: runs[article.id])
                                         }
                                     }
                                 } else if group.hasHeader {
@@ -749,18 +751,132 @@ struct SourceBlockRow: View {
     @EnvironmentObject var store: AppStore
     let article: Article
     let isLast: Bool
+    /// The story this row is part of, when the block shows more of it.
+    var thread: ThreadRun? = nil
 
     var body: some View {
         let tint = store.sourceColor(feedID: article.feedID, title: article.sourceTitle)
         let radius: CGFloat = isLast ? 10 : 0
         let slice = UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius)
-        ArticleRow(article: article, placement: .member, hidesSource: true)
+        // The story's name rides on its first row, as part of that row's
+        // item: the list (and the keyboard cursor) has no extra entry.
+        VStack(alignment: .leading, spacing: 0) {
+            if let thread, let members = thread.members {
+                ThreadLabel(label: thread.label, members: members, tint: tint)
+            }
+            ArticleRow(article: article, placement: .member, hidesSource: true)
+        }
+            .padding(.leading, thread == nil ? 0 : 9)
+            // one bar down the side of the story's rows
+            .overlay(alignment: .leading) {
+                if let thread {
+                    UnevenRoundedRectangle(topLeadingRadius: thread.members != nil ? 1.5 : 0,
+                                           bottomLeadingRadius: thread.isLast ? 1.5 : 0,
+                                           bottomTrailingRadius: thread.isLast ? 1.5 : 0,
+                                           topTrailingRadius: thread.members != nil ? 1.5 : 0)
+                        .fill(tint.opacity(0.75))
+                        .frame(width: 3)
+                        .padding(.leading, 4)
+                        .padding(.top, thread.members != nil ? 7 : -1)
+                        .padding(.bottom, thread.isLast ? 5 : -1)
+                }
+            }
             .padding(.horizontal, 6)
             .padding(.top, 1)
             .padding(.bottom, isLast ? 6 : 1)
             .background(slice.fill(.thickMaterial).overlay(slice.fill(tint.opacity(0.08))))
             .overlay(SliceBorder(radius: radius, closed: isLast).stroke(tint.opacity(0.35), lineWidth: 1))
             .padding(.bottom, isLast ? 5 : 0)
+    }
+}
+
+/// One row's part in a story inside a source block (`TopicGroup.threads`).
+struct ThreadRun {
+    let label: String
+    /// The story's articles as drawn, on its first row only (which wears
+    /// the label and its buttons).
+    let members: [Article]?
+    let isLast: Bool
+}
+
+extension TopicGroup {
+    /// Per article id, for the stories drawn as a run of two rows or more.
+    /// Read off the articles as they stand, so a story narrowed to one
+    /// article by a smart inbox or the filter is a plain row.
+    func threadRuns() -> [String: ThreadRun] {
+        guard !threads.isEmpty else { return [:] }
+        var runs: [String: ThreadRun] = [:]
+        var start = 0
+        while start < articles.count {
+            guard let story = threads[articles[start].id] else { start += 1; continue }
+            var end = start + 1
+            while end < articles.count, threads[articles[end].id]?.key == story.key { end += 1 }
+            if end - start > 1 {
+                let members = Array(articles[start..<end])
+                for (offset, article) in members.enumerated() {
+                    runs[article.id] = ThreadRun(label: story.label, members: offset == 0 ? members : nil,
+                                                 isLast: offset == members.count - 1)
+                }
+            }
+            start = end
+        }
+        return runs
+    }
+}
+
+/// The name of a story over its rows in a source block, with the block
+/// header's two buttons for the story alone.
+private struct ThreadLabel: View {
+    @EnvironmentObject var store: AppStore
+    let label: String
+    let members: [Article]
+    let tint: Color
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "square.stack.3d.up.fill")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(tint)
+            Text(label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .lineLimit(1)
+            Text("\(members.count)")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            // on hover, the frames reserved, like every row button
+            RowActionButton(
+                icon: "arrow.up.forward.app",
+                help: "Open the \(members.count) articles of this story in your browser",
+                visible: hovering && members.count <= GroupBlock.openWithoutAsking,
+                small: true
+            ) {
+                store.openAll(members)
+            }
+            RowActionButton(
+                icon: "xmark",
+                help: "Clear the \(members.count) articles of this story",
+                visible: hovering,
+                small: true
+            ) {
+                store.clearGroup(TopicGroup(id: "thread", headline: label, articles: members))
+            }
+        }
+        .padding(.leading, 8)
+        // the × over the rows' own
+        .padding(.trailing, 13.5)
+        .padding(.top, 6)
+        .padding(.bottom, 1)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .hoverRefresh($hovering)
+        .contextMenu {
+            Button("Open \(members.count) Articles") { store.openAll(members) }
+            Button("Clear \(members.count) Articles") {
+                store.clearGroup(TopicGroup(id: "thread", headline: label, articles: members))
+            }
+        }
     }
 }
 

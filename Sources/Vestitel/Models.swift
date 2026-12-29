@@ -195,8 +195,22 @@ struct TopicGroup: Identifiable {
     /// The section a section block holds (`Sections.key`); nil for a whole
     /// feed, a feed's "Other" block and topic groups.
     var sectionKey: String? = nil
+    /// In a source, section or date block: the story each article belongs
+    /// to (`StoryThread`), for articles whose story has another article in
+    /// the block. Such articles are adjacent in `articles`.
+    var threads: [String: StoryThread] = [:]
 
     var newest: Date { articles.map(\.published).max() ?? .distantPast }
+}
+
+/// A story inside a source block: one outlet coming back to the same event
+/// (the first report, the arrest, the court hearing). The topic grouping
+/// finds these whatever the list is grouped by; group by source only keeps
+/// them together and names them.
+struct StoryThread: Equatable {
+    /// Tells two stories apart; not stable across regroupings.
+    var key: String
+    var label: String
 }
 
 // MARK: - Settings

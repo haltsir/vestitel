@@ -44,6 +44,8 @@ final class FeedParser: NSObject, XMLParserDelegate {
     private var elementPath: [String] = []
     private var text = ""
 
+    /// Inside an Atom <content> whose body is text or escaped HTML.
+    private var atomContentIsText = false
     private var current = ParsedItem(guid: nil, title: "", link: nil, summary: nil, published: nil)
     private var atomLinkCandidate: String?
 
@@ -219,6 +221,12 @@ final class FeedParser: NSObject, XMLParserDelegate {
         case "enclosure", "content", "thumbnail":
             // media:content / media:thumbnail / RSS enclosure — the localName
             // strip maps them here. Atom's <content> has no url attr: skipped.
+            if name == "content", isAtom, attributeDict["url"] == nil {
+                // text or escaped HTML arrives as one run of characters; an
+                // xhtml body is child elements and is not read
+                let type = attributeDict["type"]?.lowercased() ?? "text"
+                atomContentIsText = type == "text" || type == "html"
+            }
             if insideItem, current.imageURL == nil, let urlString = attributeDict["url"] {
                 let type = attributeDict["type"] ?? ""
                 let medium = attributeDict["medium"] ?? ""
@@ -277,6 +285,15 @@ final class FeedParser: NSObject, XMLParserDelegate {
                 if current.imageURL == nil {
                     current.imageURL = Self.firstImageURL(inHTML: value)
                 }
+            case "content" where isAtom && atomContentIsText:
+                // An Atom entry with the article itself and no <summary>
+                // (Булевард България): its opening stands in for one. The
+                // grouper reads names and quotes off the first sentences,
+                // and without this such a feed was grouped on titles alone.
+                atomContentIsText = false
+                guard !value.isEmpty else { break }
+                if current.summary == nil { current.summary = Self.excerpt(Self.cleanHTML(value)) }
+                if current.imageURL == nil { current.imageURL = Self.firstImageURL(inHTML: value) }
             case "category":
                 if current.category == nil, !value.isEmpty { current.category = value }
             case "pubDate", "published", "updated", "date":
@@ -363,6 +380,15 @@ final class FeedParser: NSObject, XMLParserDelegate {
     }
 
     /// Strip tags and decode common entities; collapse whitespace.
+    /// The opening of a full text, cut at a word: a whole article per item
+    /// would multiply the state file and every sync document.
+    static func excerpt(_ text: String, limit: Int = 500) -> String {
+        guard text.count > limit else { return text }
+        let head = text.prefix(limit)
+        let cut = head.lastIndex(of: " ").map { head[..<$0] } ?? head
+        return cut.trimmingCharacters(in: .whitespaces) + "…"
+    }
+
     static func cleanHTML(_ raw: String) -> String {
         var s = raw.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
         let entities: [String: String] = [

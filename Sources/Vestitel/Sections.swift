@@ -52,6 +52,62 @@ enum Sections {
         return value
     }
 
+    /// A feed without sections is split by age only when it has piled up.
+    static let datedMinimum = 40
+
+    /// One feed's articles as age buckets, newest first: today, the six
+    /// days before it, the week before that, then calendar months. For a
+    /// feed whose links carry no section (Булевард България: 720 articles
+    /// under /articles/, one block) age is the only thing every article
+    /// has, and "everything from October" is one decision. `date` is the
+    /// article's place in the list (its story's newest article, so a story
+    /// is never cut in two by a bucket's edge). Nil below `datedMinimum`
+    /// or when everything is of one age.
+    static func dateBuckets(_ articles: [Article], now: Date = Date(), calendar: Calendar = .current,
+                            date: (Article) -> Date = { $0.published }) -> [(key: String, label: String, articles: [Article])]? {
+        guard articles.count >= datedMinimum else { return nil }
+        let today = calendar.startOfDay(for: now)
+        guard let week = calendar.date(byAdding: .day, value: -6, to: today),
+              let lastWeek = calendar.date(byAdding: .day, value: -13, to: today) else { return nil }
+        // English like the rest of the interface, whatever the Mac's region
+        var english = calendar
+        english.locale = Locale(identifier: "en_US")
+        let months = english.standaloneMonthSymbols
+        let thisMonth = calendar.dateComponents([.year, .month], from: now)
+        var order: [String] = []
+        var buckets: [String: (label: String, start: Date, articles: [Article])] = [:]
+        for article in articles {
+            let at = date(article)
+            let key: String, label: String, start: Date
+            if at >= today {
+                (key, label, start) = ("@today", "Today", today)
+            } else if at >= week {
+                (key, label, start) = ("@week", "This Week", week)
+            } else if at >= lastWeek {
+                (key, label, start) = ("@lastweek", "Last Week", lastWeek)
+            } else {
+                let month = calendar.dateComponents([.year, .month], from: at)
+                let (y, m) = (month.year ?? 0, month.month ?? 1)
+                key = String(format: "@%04d-%02d", y, m)
+                let name = months.indices.contains(m - 1) ? months[m - 1] : key
+                if month == thisMonth {
+                    label = "Earlier in \(name)"
+                } else {
+                    label = y == thisMonth.year ? name : "\(name) \(y)"
+                }
+                start = calendar.date(from: month) ?? .distantPast
+            }
+            if buckets[key] == nil {
+                order.append(key)
+                buckets[key] = (label, start, [])
+            }
+            buckets[key]?.articles.append(article)
+        }
+        guard order.count >= 2 else { return nil }
+        return order.sorted { (buckets[$0]?.start ?? .distantPast) > (buckets[$1]?.start ?? .distantPast) }
+            .compactMap { key in buckets[key].map { (key: key, label: $0.label, articles: $0.articles) } }
+    }
+
     /// One feed's articles (newest first) as section buckets, largest
     /// first, the small sections and section-less links together at the
     /// end under an empty key. Nil when that would be a single bucket: the

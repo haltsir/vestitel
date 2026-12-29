@@ -33,6 +33,28 @@ struct FeedParserTests {
         #expect(item.title == "Джиро д'Италия: \"финал\" в Рим")
         #expect(item.link?.absoluteString == "https://boulevardbulgaria.bg/articles/giro")
         #expect(item.imageURL?.absoluteString == "https://boulevardbulgaria.bg/blobs/abc/Giro_d'Italia1_23_.jpg")
+        // the feed has no <summary>: the opening of its <content> is one
+        #expect(item.summary == "It's a \"quoted\" summary")
+    }
+
+    /// An Atom entry's own <summary> wins over its <content>, a long
+    /// content is cut at a word, and an xhtml body is left alone.
+    @Test func atomContentStandsInForAMissingSummary() throws {
+        let long = Array(repeating: "дума", count: 200).joined(separator: " ")
+        let xml = """
+        <feed xmlns="http://www.w3.org/2005/Atom"><title>T</title>
+        <entry><title>A</title><id>1</id><summary>Кратко</summary><content type="html">&lt;p&gt;Дълго&lt;/p&gt;</content></entry>
+        <entry><title>B</title><id>2</id><content type="html"><![CDATA[<p>\(long)</p>]]></content></entry>
+        <entry><title>C</title><id>3</id><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>x</p></div></content></entry>
+        <entry><title>D</title><id>4</id><content type="html">&lt;p&gt;Преди&lt;/p&gt;</content><summary>След</summary></entry>
+        </feed>
+        """
+        let items = try FeedParser.parse(data: Data(xml.utf8)).items
+        #expect(items[0].summary == "Кратко")
+        let cut = try #require(items[1].summary)
+        #expect(cut.count <= 501 && cut.hasSuffix("дума…"))
+        #expect(items[2].summary == nil)
+        #expect(items[3].summary == "След")
     }
 
     @Test func repairLeavesWellFormedInputAlone() {
