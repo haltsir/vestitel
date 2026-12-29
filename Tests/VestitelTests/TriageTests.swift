@@ -213,12 +213,12 @@ import Testing
         #expect(runs["a1"]?.members?.map(\.id) == ["a1", "a9", "a20"] && runs["a1"]?.label == "Хуанг пред Конгреса")
         #expect(runs["a9"]?.members == nil && runs["a9"]?.isLast == false && runs["a20"]?.isLast == true)
         #expect(runs["a2"] == nil && runs["a3"] == nil)
-        // one photo for the story: its first article that has an image
-        #expect(runs["a1"]?.photoID == nil)
+        // one photo for the story: that of its first article with an image
+        #expect(runs["a1"]?.photo == nil)
         var pictured = week
         pictured.articles[1].imageURL = URL(string: "https://x.bg/a9.jpg")
         pictured.articles[2].imageURL = URL(string: "https://x.bg/a20.jpg")
-        #expect(pictured.threadRuns().values.allSatisfy { $0.photoID == "a9" })
+        #expect(pictured.threadRuns().values.allSatisfy { $0.photo?.absoluteString == "https://x.bg/a9.jpg" })
         // narrowed to one article (a smart inbox, the filter) it is a plain row
         var narrowed = week
         narrowed.articles.removeAll { ["a9", "a20"].contains($0.id) }

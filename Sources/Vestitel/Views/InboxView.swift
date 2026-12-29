@@ -763,11 +763,20 @@ struct SourceBlockRow: View {
         VStack(alignment: .leading, spacing: 0) {
             if let thread, let members = thread.members {
                 ThreadLabel(label: thread.label, members: members, tint: tint)
+                // The story's one photo, a banner under its name as in a
+                // topic group. (For a day it was a thumbnail on the first
+                // article; the owner: not "a header image as it usually is".)
+                if !store.settings.compactRows, let photo = thread.photo {
+                    GroupBanner(url: photo)
+                        .padding(.leading, 8)
+                        .padding(.trailing, 8)
+                        .padding(.top, 5)
+                        .padding(.bottom, 3)
+                }
             }
-            // Every row its photo; a story one photo, like a topic group:
-            // its first article that has one wears it.
+            // Every row its photo, except in a story, which has the banner.
             ArticleRow(article: article, placement: .member, hidesSource: true,
-                       showsThumbnail: thread.map { $0.photoID == article.id } ?? true)
+                       showsThumbnail: thread == nil)
         }
             .padding(.leading, thread == nil ? 0 : 9)
             // one bar down the side of the story's rows
@@ -800,8 +809,8 @@ struct ThreadRun {
     /// the label and its buttons).
     let members: [Article]?
     let isLast: Bool
-    /// The story's one photo: its first article with an image.
-    let photoID: String?
+    /// The story's one photo: that of its first article with an image.
+    let photo: URL?
 }
 
 extension TopicGroup {
@@ -818,10 +827,10 @@ extension TopicGroup {
             while end < articles.count, threads[articles[end].id]?.key == story.key { end += 1 }
             if end - start > 1 {
                 let members = Array(articles[start..<end])
-                let photoID = members.first { $0.imageURL != nil }?.id
+                let photo = members.first { $0.imageURL != nil }?.imageURL
                 for (offset, article) in members.enumerated() {
                     runs[article.id] = ThreadRun(label: story.label, members: offset == 0 ? members : nil,
-                                                 isLast: offset == members.count - 1, photoID: photoID)
+                                                 isLast: offset == members.count - 1, photo: photo)
                 }
             }
             start = end

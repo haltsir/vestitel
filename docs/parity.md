@@ -89,8 +89,8 @@ Released in 1.37.0. An Atom entry with `<content>` (text or html) and no `<summa
 - Must not get wrong: `<summary>` wins wherever it stands in the entry; an xhtml body is not read; the cut matters (the feed carries whole articles); muted keywords now match in that text too, for new arrivals only.
 
 ### source-block-thumbnails
-Released in 1.37.1. In group by source every row shows its article's thumbnail (not in compact rows); a story inside a block shows one, on its first article that has an image. The rows had no image at all: they were drawn like the rows of a topic group, whose photo is the group's banner, and a source block has no banner.
-- Where: `ArticleRow.showsThumbnail` in `Views/ContentView.swift`, `ThreadRun.photoID` and `SourceBlockRow` in `Views/InboxView.swift`; the photo lines of test `aStoryStaysTogetherInsideItsSourceBlock`.
+Released in 1.37.1. In group by source every row shows its article's thumbnail (not in compact rows); a story inside a block shows one, as a banner under the story's name (since 1.37.2; in 1.37.1 a thumbnail on its first article), and its rows none. The rows had no image at all: they were drawn like the rows of a topic group, whose photo is the group's banner, and a source block has no banner.
+- Where: `ArticleRow.showsThumbnail` in `Views/ContentView.swift`, `ThreadRun.photo` and `SourceBlockRow` in `Views/InboxView.swift`; the photo lines of test `aStoryStaysTogetherInsideItsSourceBlock`.
 - For the Android app: **applies**, if its source blocks draw rows without images.
 - Must not get wrong: topic groups keep one photo per story (the owner, 2026-12-29: "for stories it should stay one image per story").
 
